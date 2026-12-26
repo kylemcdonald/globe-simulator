@@ -1,0 +1,135 @@
+"""Smoke-test the viewer and compare WebGL output with Expedition 72 images."""
+
+import argparse
+import base64
+import csv
+import math
+from pathlib import Path
+
+import cv2
+import numpy as np
+from playwright.sync_api import sync_playwright
+
+OUT = Path("data/checks")
+OUT.mkdir(parents=True, exist_ok=True)
+
+
+def interactions(page):
+    page.wait_for_selector("body:not(.loading)", timeout=60000)
+    assert page.locator("#strip button").count() == 14
+    page.keyboard.press("0")
+    page.wait_for_timeout(220)
+    before = page.locator("canvas").screenshot()
+    page.mouse.move(470, 300)
+    page.mouse.down()
+    page.mouse.move(690, 310, steps=5)
+    page.mouse.up()
+    page.wait_for_timeout(280)
+    assert before != page.locator("canvas").screenshot()
+    page.click("#in")
+    page.wait_for_timeout(250)
+    assert "18,900" not in page.locator("#height").inner_text()
+    page.click("#forward")
+    page.wait_for_selector("#strip button:nth-child(2)[aria-current]")
+    page.click("#compare")
+    page.click("#difference")
+    assert page.locator("#viewer.diff").is_visible()
+    page.keyboard.press("c")
+    page.click("#adjust")
+    page.locator("#clouds").fill("0")
+    page.locator("#clouds").dispatch_event("input")
+    page.click("#restore")
+    assert page.locator("#clouds").input_value() == "1"
+    page.keyboard.press("Escape")
+    page.click("#play")
+    assert page.locator("#play").get_attribute("aria-label") == "Pause demo"
+
+
+def rgb(path):
+    a = cv2.imread(str(path))
+    assert a is not None and np.std(a) > 5, path
+    return cv2.resize(a, (480, 300), interpolation=cv2.INTER_AREA)[:, :, ::-1].astype(float)
+
+
+def compare(i, path):
+    ref = rgb(f"app/photos/{i}.jpg")
+    sim = rgb(path)
+    mean = np.abs(ref.mean(axis=(0, 1)) - sim.mean(axis=(0, 1)))
+    a, b = [cv2.resize(x, (32, 20), interpolation=cv2.INTER_AREA) for x in [ref, sim]]
+    # This deliberately weights scene composition over individual cloud filaments.
+    rms = math.sqrt(np.square(a - b).mean())
+    return [i, *np.round(mean, 2), round(rms, 2)]
+
+
+def measure(page):
+    # Keep the production WebGL context and use the real render code at the sensor aspect.
+    page.route(
+        "**/main.js",
+        lambda route: route.fulfill(
+            content_type="text/javascript",
+            body="""
+      import {scenes} from './scenes.js'
+      import {createRenderer} from './renderer.js'
+      const canvas=document.querySelector('canvas')
+      const engine=await createRenderer(canvas)
+      window.captureFrame=async index=>{
+        const s=scenes[index]
+        await engine.prepare(s)
+        canvas.width=1200
+        canvas.height=Math.round(canvas.width/s.aspect)
+        engine.render(s,s.camera,{},2)
+        if(engine.gl.getError())throw Error('GL draw failed')
+        return [s.id,canvas.toDataURL('image/png').split(',')[1]]
+      }
+    """,
+        ),
+    )
+    page.reload()
+    page.wait_for_function("typeof window.captureFrame==='function'", timeout=60000)
+    with open(OUT / "comparison.csv", "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(
+            ["frame", "abs_mean_red", "abs_mean_green", "abs_mean_blue", "coarse_rgb_rmse"]
+        )
+        for n in range(14):
+            i, data = page.evaluate("(n)=>window.captureFrame(n)", n)
+            path = OUT / f"{i}.png"
+            path.write_bytes(base64.b64decode(data))
+            if i:
+                row = compare(i, path)
+                print(*row, flush=True)
+                writer.writerow(row)
+            else:
+                rgb(path)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("url", help="URL of the running simulator")
+    p.add_argument("--browser", help="Optional path to the Chromium executable")
+    p.add_argument("--vulkan", action="store_true")
+    args = p.parse_args()
+    flags = ["--enable-unsafe-swiftshader"]
+    if args.vulkan:
+        flags += [
+            "--enable-gpu",
+            "--use-angle=vulkan",
+            "--enable-features=Vulkan",
+            "--disable-vulkan-surface",
+            "--disable-features=UseSkiaRenderer",
+        ]
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=args.browser, args=flags)
+        page = browser.new_page(viewport={"width": 1200, "height": 800})
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(args.url)
+        interactions(page)
+        measure(page)
+        assert not errors, errors
+        browser.close()
+    print("Passed. Wrote frames and comparison.csv to", OUT)
+
+
+if __name__ == "__main__":
+    main()
