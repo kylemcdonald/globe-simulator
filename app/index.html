@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#030609">
+  <title>Orbital · Earth Simulator</title>
+  <link rel="icon" href="mark.svg">
+  <link rel="preload" href="assets/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="loading">
+  <main id="viewer" aria-label="Interactive Earth simulation">
+    <canvas aria-label="Drag to rotate Earth. Scroll or pinch to zoom. Shift-drag to aim the camera."></canvas>
+    <div id="comparison" hidden>
+      <img alt="Original ISS photograph" id="original" draggable="false">
+      <span class="label glass">ISS photograph</span><span class="label glass">Simulation</span>
+      <div id="line"><span data-icon="split"></span></div>
+      <input id="wipe" type="range" min="0" max="1000" value="500" aria-label="Photo comparison divider">
+    </div>
+  </main>
+  <div id="loader" role="status">
+    <img src="mark.svg" width="48" height="48" alt="">
+    <span>Loading Earth</span><progress max="6" value="0"></progress>
+  </div>
+  <div id="shade"></div>
+  <header>
+    <div class="brand"><img src="mark.svg" alt="" width="43" height="43">Orbital</div>
+    <div class="expedition">ISS Expedition 72</div>
+    <div class="tools">
+      <button id="compare" class="glass" data-icon="compare" title="Compare with the photograph (C)" aria-label="Compare with the photograph" aria-pressed="false" hidden><span>Compare</span></button>
+      <button id="adjust" class="glass" data-icon="sliders" title="Adjust simulation (S)" aria-label="Adjust simulation" aria-expanded="false" aria-controls="editor"><span>Adjust</span></button>
+      <button id="info" class="glass" data-icon="info" aria-label="About and keyboard shortcuts" title="About and keyboard shortcuts"></button>
+      <button id="full" class="glass" data-icon="expand" aria-label="Enter full screen" title="Full screen (F)"></button>
+    </div>
+  </header>
+  <aside id="editor" class="glass" hidden>
+    <div class="panel-head"><h2>Simulation</h2><button data-icon="x" aria-label="Close adjustments" id="close"></button></div>
+    <div id="sliders"></div>
+    <label class="check"><input id="observed" type="checkbox" checked>Use frame cloud coverage</label>
+    <div class="actions">
+      <button id="restore" data-icon="reset">Reset</button>
+      <button id="save" data-icon="download">Save render</button>
+    </div>
+  </aside>
+  <nav id="camera" aria-label="Camera controls">
+    <div class="glass stack">
+      <button data-icon="plus" id="in" title="Zoom in (+)" aria-label="Zoom in"></button>
+      <button data-icon="minus" id="out" title="Zoom out (−)" aria-label="Zoom out"></button>
+    </div>
+    <button class="glass" data-icon="target" id="reset" title="Restore camera (R)" aria-label="Restore camera"></button>
+  </nav>
+  <footer>
+    <div class="row">
+      <section id="caption" aria-live="polite">
+        <div class="kicker"><span id="number"></span><span id="code"></span></div>
+        <h1>Whole Earth</h1>
+        <div class="meta">
+          <span data-icon="altitude" id="height"><span></span></span>
+          <span data-icon="calendar" id="date" hidden><span></span></span>
+          <span data-icon="lens" id="lens" hidden><span></span></span>
+          <span data-icon="drag" id="drag">Drag to rotate</span>
+          <span data-icon="scroll" id="scroll">Scroll to zoom</span>
+        </div>
+      </section>
+      <div class="transport">
+        <button id="back" class="glass" data-icon="left" title="Previous view (←)" aria-label="Previous view"></button>
+        <button id="play" title="Play or pause demo (Space)" data-icon="pause"><span>Pause demo</span></button>
+        <button id="forward" class="glass" data-icon="right" title="Next view (→)" aria-label="Next view"></button>
+      </div>
+    </div>
+    <nav id="strip" aria-label="Expedition 72 views"></nav>
+  </footer>
+  <button id="show" class="glass" title="Show controls (H)" data-icon="eye" aria-label="Show controls" hidden></button>
+  <dialog id="about">
+    <div class="panel-head"><h2>About Orbital</h2><button id="dismiss" data-icon="x" aria-label="Close about"></button></div>
+    <p>Explore a WebGL Earth through 13 photographs from ISS Expedition 72. Each view uses the same lighting and atmosphere. Camera angles are fitted estimates. Cloud coverage follows the photographs where possible, with simulated heights, light and shadows.</p>
+    <p id="frame-info"></p>
+    <dl>
+      <dt>Rotate Earth</dt><dd>Drag</dd>
+      <dt>Zoom</dt><dd>Scroll or pinch</dd>
+      <dt>Aim camera</dt><dd>Shift + drag</dd>
+      <dt>Change view</dt><dd>← &nbsp; →</dd>
+      <dt>Play or pause</dt><dd>Space</dd>
+      <dt>Compare photo</dt><dd>C</dd>
+      <dt>Hide controls</dt><dd>H</dd>
+      <dt>Whole Earth</dt><dd>0</dd>
+    </dl>
+    <p class="credits">Photographs and cloud masks from <a href="https://eol.jsc.nasa.gov/" target="_blank" rel="noreferrer">NASA JSC</a>. Orbit data via <a href="https://wheretheiss.at/" target="_blank" rel="noreferrer">Where the ISS at?</a> Global maps adapted from <a href="https://www.solarsystemscope.com/textures/" target="_blank" rel="noreferrer">Solar System Scope</a>. <a href="https://s2maps.eu/" target="_blank" rel="noreferrer">Sentinel-2 cloudless</a> by EOX IT Services GmbH, containing modified Copernicus Sentinel data 2016 &amp; 2017. Both under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>. Water masks from <a href="https://global-surface-water.appspot.com/" target="_blank" rel="noreferrer">EC JRC Global Surface Water</a>, adapted from Pekel et al., Nature (2016).</p>
+  </dialog>
+  <script type="module" src="main.js"></script>
+</body>
+</html>
