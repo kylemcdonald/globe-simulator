@@ -1,0 +1,59 @@
+// Camera fit uses a spherical Earth, in km. Angles are in degrees.
+// The position is the sub-satellite point. The view is usually far from vertical.
+// Camera tuple: latitude, longitude, altitude, off-nadir, bearing, roll, effective lens (mm).
+// Weather tuple: base altitude, mean depth, additional tower height (km), optical density.
+// Film tuple: exposure in stops, aerosol density, glint width, glint strength, saturation.
+const presets = [
+  [0, 'Whole Earth', '', '2025-03-26T10:14:00Z', 0,
+    [23, 12, 18900, 0, 0, 0, 35], [28, -54], [1.3, 2.2, 6, 1], [.44, 1, .15, 1, 1.18]],
+  [617674, 'South Pacific', 'Towering storm clouds', '2025-02-01T15:29:00Z', 50,
+    [-31.69, -135.06, 426.1, 60.26, 33, -.78, 50], [-16.90, -48.85], [.85, 1.7, 9, 1.23], [.51, 1, .14, 1, 1.06]],
+  [1000000, 'Western Cuba', 'Zapata Swamp and the Florida Strait', '2025-04-11T20:50:36Z', 50,
+    [25.72773, -79.66006, 420.69, 36.97748, 202.38519, -148.71418, 51.18403], [8.65, -132.33], [.72, .97, 2., 1.31], [-.22, .7, .12, .55, 1.1], 'cuba'],
+  [862232, 'Orange River', 'Northern Cape, South Africa', '2025-03-28T07:48:29Z', 210,
+    [-30.62536, 16.72846, 425.84, 45.76799, 62.28405, -142.60096, 196.83719], [3.13, 64.23], [1.3, .76, .42, .77], [.35, 1.8, .18, 9., .68], 'river'],
+  [862085, 'Coastal Angola', 'Namib Desert and the South Atlantic', '2025-03-26T09:28:48Z', 50,
+    [-15.42, 18.8, 419.7, 58.22, 254.6, -1.01, 50], [2.37, 39.29], [.75, 1.8, 3.8, .92], [-.16, 1.25, .14, 1, .85], 'angola'],
+  [742575, 'Bismarck Sea', 'First light over Papua New Guinea', '2025-03-10T19:51:37Z', 56,
+    [-3.47, 150.295, 422.73, 63.62, 110.5, -.09, 56], [-3.77, -115.38], [1.25, 2.1, 7.2, 1.05], [.72, .9, .14, .28, .98]],
+  [838362, 'Indian Ocean', 'The morning terminator', '2025-03-26T02:57:49Z', 56,
+    [-51.58, 33.035, 436.35, 67.32, 98.1, .65, 56], [2.27, 136.97], [1.1, 1.7, 4.7, 1.12], [1.29, 1.15, .12, 1, 1.07]],
+  [769023, 'Southern Indian Ocean', 'Cloud bands southwest of Perth', '2025-03-10T07:56:50Z', 24,
+    [-46.46, 93.276, 431.4, 47.66, 211, -.98, 24], [-3.96, 63.35], [.75, 1.35, 3.6, 1.14], [-.51, 1.1, .16, 1, 1]],
+  [487315, 'Namibia', 'Sunrise over the limb of Earth', '2025-01-16T02:59:09Z', 420,
+    [-19.74, 16.087, 422.45, 69.99, 121.54, -1.6, 420], [-20.90, 137.64], [1.6, 3.8, 7.1, 1.2], [-1.45, 1.05, .13, 1, 1.04]],
+  [421839, 'Hawaiʻi', 'Mauna Loa and Mauna Kea', '2024-12-28T19:28:34Z', 65,
+    [19.11022, -154.64255, 418.85, 11.2601, -58.64696, -151.53203, 65.42663], [-23.22, -111.66], [.95, 1.4, 3.5, 1.24], [1.34, 1.25, .13, .9, 1.11], 'hawaii'],
+  [420661, 'Cuba at dawn', 'New Year’s Day over the Gulf of Mexico', '2025-01-01T13:08:47Z', 100,
+    [27.4715, -90.2404, 417.77, 69.5312, 116.9428, -2.3327, 99.843], [-22.95, -16.27], [.7, 1.1, 3.6, .86], [-.23, .8, .19, .9, .91], 'caribbean'],
+  [394498, 'Falcón', 'Paraguaná Peninsula, Venezuela', '2024-12-18T18:11:24Z', 78,
+    [12.94696, -70.09483, 419.79, 16.69188, 176.89002, -89.78361, 82.47832], [-23.41, -93.5], [1.25, 1.7, 4.2, 1.15], [1.38, 2.85, .14, .9, .88], 'falcon'],
+  [394484, 'New England', 'Cape Cod to the coast of Maine', '2024-12-18T14:50:54Z', 95,
+    [49.2549, -74.7135, 421.94, 61.6482, 155.243, -106.5117, 93.4127], [-23.41, -43.38], [1.7, 1.4, 3.3, .84], [-.39, .95, .17, .95, .91], 'england'],
+  [145182, 'Western Australia', 'Sunset over Shark Bay', '2024-11-05T09:46:34Z', 95,
+    [-24.0016, 123.5661, 425.99, 65.1907, 256.6307, 1.107, 95.0352], [-15.88, 29.29], [.62, .84, 2.35, .89], [-2.19, .4, .16, 2.28, 1.15], 'australia'],
+]
+export const scenes = presets.map(([id, title, caption, utc, lens, camera, sun, weather, film, region]) => ({
+  id, title, caption, utc, lens, camera, sun, weather, film, region,
+  aspect: [420661,421839,487315,742575,838362].includes(id) ? 4928/2768 : 1.5,
+  field: id !== 0 && id !== 487315,
+}))
+
+export const rad = Math.PI / 180
+export const R = 6371
+export const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x))
+export function unit(lat, lon) {
+  const a = lat * rad, b = lon * rad
+  return [Math.cos(a)*Math.sin(b), Math.sin(a), Math.cos(a)*Math.cos(b)]
+}
+const rot = (a,b,t) => a.map((x,i) => x*Math.cos(t*rad) + b[i]*Math.sin(t*rad))
+
+export function pose([lat, lon, height, tilt, az, roll]) {
+  const n = unit(lat,lon), e = unit(0,lon+90), north = unit(lat+90,lon)
+  const heading = rot(north,e,az), right = rot(e,north,-az)
+  const top = rot(heading,n,tilt)
+  return {
+    eye: n.map(x => x*(R+height)),
+    axes: [...rot(right,top,roll), ...rot(top,right,-roll), ...rot(n,heading,180-tilt)],
+  }
+}

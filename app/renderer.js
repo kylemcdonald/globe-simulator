@@ -1,0 +1,170 @@
+import {pose, unit, clamp, R} from './scenes.js'
+
+const vertex = `#version 300 es
+void main(){
+  vec2 p=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.);
+  gl_Position=vec4(p,0.,1.);
+}`
+
+async function get(path) {
+  const res=await fetch(path)
+  if(!res.ok) throw Error('Could not load '+path)
+  return res
+}
+
+export async function createRenderer(canvas, progress=()=>{}) {
+  const gl=canvas.getContext('webgl2',{alpha:false, antialias:false, depth:false, powerPreference:'high-performance'})
+  if(!gl)throw Error('WebGL 2 is unavailable. Enable graphics acceleration in your browser.')
+  const program=gl.createProgram()
+  const textures=new Map(), maps={}
+  const ready=[]
+  const max=gl.getParameter(gl.MAX_TEXTURE_SIZE)
+  const slots=['landMap','oceans','normals','deck','tile','field','turbulence']
+  function shader(kind,src){
+    const s=gl.createShader(kind)
+    gl.shaderSource(s,src)
+    gl.compileShader(s)
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s))
+    gl.attachShader(program,s)
+  }
+  const image=async path=>createImageBitmap(await (await get(path)).blob(),{
+    premultiplyAlpha:'none',colorSpaceConversion:'none'
+  })
+  function setup(target,texture,wrap,mip){
+    gl.bindTexture(target,texture)
+    gl.texParameteri(target,gl.TEXTURE_WRAP_S,wrap?gl.REPEAT:gl.CLAMP_TO_EDGE)
+    gl.texParameteri(target,gl.TEXTURE_WRAP_T,target===gl.TEXTURE_3D?gl.REPEAT:gl.CLAMP_TO_EDGE)
+    gl.texParameteri(target,gl.TEXTURE_MAG_FILTER,gl.LINEAR)
+    gl.texParameteri(target,gl.TEXTURE_MIN_FILTER,mip?gl.LINEAR_MIPMAP_LINEAR:gl.LINEAR)
+  }
+  async function upload(path,mono=false,wrap=false){
+    let bitmap=await image(path)
+    if(bitmap.width>max){
+      const next=await createImageBitmap(bitmap,{resizeWidth:max,resizeHeight:Math.round(bitmap.height*max/bitmap.width)})
+      bitmap.close()
+      bitmap=next
+    }
+    const tex=gl.createTexture()
+    setup(gl.TEXTURE_2D,tex,wrap,true)
+    gl.texImage2D(gl.TEXTURE_2D,0,mono?gl.R8:gl.RGBA8,mono?gl.RED:gl.RGBA,gl.UNSIGNED_BYTE,bitmap)
+    gl.generateMipmap(gl.TEXTURE_2D)
+    bitmap.close()
+    return tex
+  }
+  async function volume(){
+    const b=await image('assets/noise.png')
+    const c=document.createElement('canvas')
+    c.width=1024
+    c.height=2048
+    const ctx=c.getContext('2d')
+    ctx.drawImage(b,0,0)
+    b.close()
+    const {data}=ctx.getImageData(0,0,1024,2048)
+    const vol=new Uint8Array(128**3)
+    for(let z=0;z<128;z++) for(let y=0;y<128;y++) for(let x=0;x<128;x++)
+      vol[(z*128+y)*128+x]=data[((z>>3)*128*1024+y*1024+(z&7)*128+x)*4]
+    const tex=gl.createTexture()
+    setup(gl.TEXTURE_3D,tex,true,false)
+    gl.texImage3D(gl.TEXTURE_3D,0,gl.R8,128,128,128,0,gl.RED,gl.UNSIGNED_BYTE,vol)
+    return tex
+  }
+  function asset(name,promise){
+    ready.push(promise.then(tex=>{maps[name]=tex;progress(name)}))
+  }
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT,1)
+  const regions=get('assets/regions.json').then(r=>r.json())
+  asset('landMap',upload('assets/earth.jpg',false,true))
+  asset('oceans',upload('assets/water.png',true,true))
+  asset('deck',upload('assets/clouds.jpg',true,true))
+  asset('normals',upload('assets/relief.jpg',false,true))
+  asset('turbulence',volume())
+  shader(gl.VERTEX_SHADER,vertex)
+  shader(gl.FRAGMENT_SHADER,await (await get('planet.frag')).text())
+  gl.linkProgram(program)
+  if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program))
+  gl.useProgram(program)
+  const loc={}
+  for(let i=0;i<gl.getProgramParameter(program,gl.ACTIVE_UNIFORMS);i++){
+    const {name}=gl.getActiveUniform(program,i)
+    loc[name]=gl.getUniformLocation(program,name)
+  }
+  slots.forEach((name,i)=>gl.uniform1i(loc[name],i))
+  const bounds=await regions
+  await Promise.all(ready)
+  const error=gl.getError()
+  if(error)throw Error('Texture initialization failed (' + error + ')')
+
+  // Regional maps are loaded only as needed. Limit GPU residency on smaller devices.
+  function cached(path) {
+    if(!textures.has(path)){
+      const record={pending:upload(path).then(tex=>record.tex=tex)}
+      textures.set(path,record)
+    }
+    const record=textures.get(path)
+    textures.delete(path)
+    textures.set(path,record)
+    return record.pending
+  }
+  function prepare(s,region=s.region) {
+    return Promise.all([s.field&&cached('weather/'+s.id+'.webp'),region&&cached('assets/'+region+'.webp')])
+  }
+  function regionAt(s,cam){
+    if(cam[2]>3500)return
+    const {axes,eye}=pose(cam)
+    const dir=axes.slice(6), t=-eye.reduce((a,c,i)=>a+c*dir[i],0)
+    const p=eye.map((x,i)=>x+dir[i]*(t-Math.sqrt(Math.max(0,t*t-cam[2]*(2*R+cam[2])))))
+    const lon=Math.atan2(p[0],p[2])*180/Math.PI, lat=Math.asin(p[1]/Math.hypot(...p))*180/Math.PI
+    const contains=key=>{
+      if(!key)return false
+      const [w,b,e,n]=bounds[key]
+      return lon>=w-1 && lon<=e+1 && lat>=b-1 && lat<=n+1
+    }
+    return contains(s.region)?s.region:Object.keys(bounds).find(contains)||s.region
+  }
+  function render(s,cam,opts={},q=2,region=regionAt(s,cam)){
+    const {width:w,height:h}=canvas
+    const {axes,eye}=pose(cam)
+    const base=pose(s.camera)
+    maps.tile=textures.get('assets/'+region+'.webp')?.tex
+    maps.field=textures.get('weather/'+s.id+'.webp')?.tex
+    for(const [path,record] of textures){
+      if(textures.size<=4)break
+      if(record.tex && record.tex!==maps.tile && record.tex!==maps.field){
+        gl.deleteTexture(record.tex)
+        textures.delete(path)
+      }
+    }
+    slots.forEach((name,i)=>{
+      gl.activeTexture(gl.TEXTURE0+i)
+      gl.bindTexture(i===6?gl.TEXTURE_3D:gl.TEXTURE_2D,maps[name]||maps.oceans)
+    })
+    gl.viewport(0,0,w,h)
+    gl.uniform3fv(loc.eye,eye)
+    gl.uniform3fv(loc.sun,unit(s.sun[0],s.sun[1]+(opts.sun||0)))
+    gl.uniformMatrix3fv(loc.axes,false,axes)
+    gl.uniformMatrix3fv(loc.anchorAxes,false,base.axes)
+    gl.uniform3fv(loc.anchor,base.eye)
+    gl.uniform2f(loc.frame,s.camera[6]/36,-s.aspect*s.camera[6]/36)
+    gl.uniform2f(loc.resolution,w,h)
+    const aspect=w/h
+    const scale=opts.sensor??(36/cam[6]*Math.max(1,aspect/s.aspect))
+    gl.uniform2f(loc.sensor,scale,scale/aspect)
+    gl.uniform2f(loc.offset,0,opts.offset||0)
+    gl.uniform4fv(loc.weather,s.weather)
+    gl.uniform4fv(loc.rect,bounds[region]||[0,0,1,1])
+    gl.uniform1i(loc.quality,q)
+    const [ev,air,width,spec,sat]=s.film
+    const distance=clamp((cam[2]-480)/4000,0,1)
+    const params={
+      controls:maps.field?(opts.guidance??1):0,
+      detail:maps.tile?1:0, altitude:cam[2],
+      exposure:(opts.exposure??0)+ev*(1-distance),
+      haze:air*(opts.haze??1), amount:opts.clouds??1,
+      glint:spec*(opts.glint??1), roughness:width,
+      saturation:sat,reach:opts.shadows??1,wind:opts.wind??0
+    }
+    for(const [name,value] of Object.entries(params))gl.uniform1f(loc[name],value)
+    gl.drawArrays(gl.TRIANGLES,0,3)
+  }
+  return {gl,render,prepare,regionAt}
+}

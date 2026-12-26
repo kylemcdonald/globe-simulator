@@ -38,33 +38,38 @@ def compile_image(file):
     if frame in (421839,394498,862232,1000000):
         cov=mask*(.32+.7*smooth(red,.22,.90))
         if frame==421839:
-            cov*=1-smooth(x+y,1.45,1.51)
+            cov*=1-smooth(x+y,1.41,1.5)
+            cov*=1-smooth(.09-np.hypot(x-.25,y-.75),0,.045)
+            cov*=smooth(red,.44,.83)
         if frame==394498:
             cov*=.48+.52*smooth(detail,-.17,.1)
     if frame==769023:
         cov=smooth(red,.15,.89)*.77+mask*.14
     if frame==617674:
         cov=smooth(red,.23,.82)*.60+mask*.22+smooth(detail,.06,.25)*.25
-        cov*=smooth(x,.12,.2)*smooth(1-y,0,.08)
+        cov*=smooth(x,.19,.23)*smooth(1-y,0,.08)
+        # Exclude station hardware before extending neighboring weather statistics.
+        edge=int(w*.25)
+        cov[:,:edge]=cov[:,edge:2*edge][:,::-1]*.78
     if frame==862085:
         # Isolate near-neutral cloud from desert and sea.
         cov=smooth(green,.32,.82)*smooth(blue-red,-.035,.04)*smooth(red-blue,-.26,-.05)
         cov+=.15*smooth(detail,.02,.19)
     if frame==145182:
-        cov=(.12+.65*smooth(.53-x,-.32,.48)+.25*smooth(abs(detail),0,.22))*smooth(y,.68,.48)
+        cov=(.08+.58*smooth(.53-x,-.32,.48)+.25*smooth(abs(detail),0,.22))*smooth(y,.68,.48)
         cov*=.44+.56*smooth(detail,-.12,.15)
         cov*=smooth(.6-y+.14*(.5-x),-.085,.05)
     if frame==394484:
-        cov=(.1+smooth(x-.21*y,.48,.67)*.47)*(1-smooth(red,.58,.76))
-        cov+=smooth(detail,.035,.23)*.55
+        cov=(.044+smooth(x-.21*y,.48,.67)*.31)*(1-smooth(red,.58,.76))
+        cov+=smooth(detail,.035,.23)*.41
     if frame==420661:
-        cov=(.17+smooth(abs(x-.51),.1,.32)*.4+.22*mask)*(.5+.5*smooth(detail,-.14,.09))
+        cov=(.105+smooth(abs(x-.51),.1,.32)*.32+.18*mask)*(.5+.5*smooth(detail,-.14,.09))
         cov+=smooth(detail,.05,.3)*.46
     if frame==742575:
-        cov=smooth(detail,-.025,.23)*.67+smooth(red,.15,.9)*.23+.11
+        cov=smooth(detail,-.025,.23)*.64+smooth(red,.15,.9)*.13+.06
         cov*=1-smooth(x,.975,1.)
     if frame==838362:
-        cov=smooth(detail,-.08,.11)*.49+.36
+        cov=smooth(detail,-.08,.11)*.52+.235
     # R local fractional coverage, G neighborhood, B cell development potential.
     cov=np.float32(np.clip(cov,0,1))
     neighborhood=blur(cov,4.8)
