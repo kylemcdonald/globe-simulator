@@ -5,18 +5,18 @@ Run from the project root. Output is diagnostic, it does not overwrite artistic 
 import json
 import math
 import sys
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 import cv2
 import numpy as np
 from PIL import Image
 from scipy.optimize import least_squares
-from skyfield.api import EarthSatellite, load, wgs84
+from skyfield.api import EarthSatellite, load, utc, wgs84
 from terrain import regions
 
 R = 6371.0
-ORBITS = json.load(open(Path(__file__).with_name("orbit.json")))
+ORBITS = json.loads(Path(__file__).with_name("orbit.json").read_text())
 TS = load.timescale()
 # Regional texture, approximate offset from EXIF, tilt, bearing, roll.
 LANDMARKS = {
@@ -31,9 +31,9 @@ LIMB = [145182, 394484, 420661, 617674, 742575, 769023, 838362, 862085]
 def track(frame):
     o = ORBITS[str(frame)]
     sat = EarthSatellite(o["line1"], o["line2"], ts=TS)
-    utc = TS.from_datetime(datetime.fromtimestamp(o["requested_timestamp"], timezone.utc))
+    instant = TS.from_datetime(datetime.fromtimestamp(o["requested_timestamp"], utc))
     sec = np.arange(-60, 61)
-    pos = wgs84.geographic_position_of(sat.at(utc + sec / 86400.0))
+    pos = wgs84.geographic_position_of(sat.at(instant + sec / 86400.0))
 
     def at(offset):
         return [
@@ -84,7 +84,7 @@ def match(name, b):
     cv2.setRNGSeed(0)
     a = cv2.imread(f"app/assets/{name}.webp")
     ah, aw = a.shape[:2]
-    bh, bw = b.shape[:2]
+    bw = b.shape[1]
     sift = cv2.SIFT_create(18000, contrastThreshold=0.015)
     k1, d1 = sift.detectAndCompute(local_contrast(a), None)
     k2, d2 = sift.detectAndCompute(local_contrast(b), None)
@@ -92,7 +92,7 @@ def match(name, b):
     def norm(x):
         return np.sqrt(x / (x.sum(axis=1, keepdims=True) + 0.01))
 
-    matches = cv2.FlannBasedMatcher(dict(algorithm=1, trees=6), dict(checks=80)).knnMatch(
+    matches = cv2.FlannBasedMatcher({"algorithm": 1, "trees": 6}, {"checks": 80}).knnMatch(
         norm(d1), norm(d2), k=2
     )
     good = [m for m, n in matches if m.distance < 0.8 * n.distance]
