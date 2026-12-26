@@ -39,6 +39,7 @@ export class Camera {
     this.base=scene.camera.slice()
     this.at=this.base.slice()
     this.zoom=0
+    this.wide=Math.max(0,Math.log(this.base[6]/41))
   }
   layout(aspect){
     const world=2*radius*Math.max(aspect/.777,1/.92)
@@ -47,7 +48,7 @@ export class Camera {
     const a=this.at[2]
     const b=this.base[2]
     const factor=this.scene.id?clamp(Math.log(a/b)/Math.log(18900/b),0,1):clamp(Math.log(a/420)/Math.log(45),0,1)
-    const near=this.scene.id?lens:.72*Math.max(1,aspect/1.5)
+    const near=this.scene.id?lens*Math.exp(clamp(-this.zoom,0,this.wide)):.72*Math.max(1,aspect/1.5)
     const optical=Math.max(0,this.zoom-Math.log(b/Math.min(b,420)))
     const sensor=near**(1-factor)*world**factor*Math.exp(-optical)
     const offset=factor*(aspect<.85?.068:.061)
@@ -63,21 +64,20 @@ export class Camera {
   }
   scale(delta,x=innerWidth/2,y=innerHeight/2){
     const b=this.base[2], oldZoom=this.zoom
-    const min=Math.log(b/18900)
+    const min=Math.log(b/18900)-this.wide
     const max=Math.log(b/Math.min(b,420))+Math.log(680/(this.scene.lens||50))
     this.zoom=clamp(this.zoom+delta,min,max)
     if(this.zoom===oldZoom)return
     const focus=this.cursor(x,y)
-    const oldHeight=this.at[2]
-    this.at[2]=clamp(b*Math.exp(-this.zoom),Math.min(b,420),18900)
+    const climb=z=>z>=0?z:Math.min(0,z+this.wide)
+    this.at[2]=clamp(b*Math.exp(-climb(this.zoom)),Math.min(b,420),18900)
     if(this.zoom<=0 || oldZoom<0){
-      const fraction=z=>clamp(1-z/(min||-1),0,1)
-      const offNadir=z=>Math.asin(clamp(Math.sin(this.base[3]*rad)*(b+R)/(R+b*Math.exp(-z))*fraction(z),0,1))/rad
+      const fraction=z=>clamp(1-climb(z)/(min+this.wide||-1),0,1)
+      const offNadir=z=>Math.asin(clamp(Math.sin(this.base[3]*rad)*(b+R)/(R+b*Math.exp(-climb(z)))*fraction(z),0,1))/rad
       this.at[3]=clamp(this.at[3]+offNadir(this.zoom)-offNadir(oldZoom),0,90)
       this.at[5]=wrap(this.at[5]+this.base[5]*(fraction(this.zoom)-fraction(oldZoom)))
     }
-    if(oldHeight>800 || this.at[2]>800 || this.zoom>0 || oldZoom>0)
-      align(this.at,this.cursor(x,y),focus)
+    align(this.at,this.cursor(x,y),focus)
     if(this.zoom===min){
       this.at[3]=0
       this.at[4]=0

@@ -21,12 +21,14 @@ const buttons=scenes.map((s,i)=>{
 })
 let engine,scene=scenes[start],index=start,camera=new Camera(scene)
 let playing=false,elapsed=0,lastTime=0,sequence=0,redraw=false,idleTimer,loadingRegion=''
-let opts={}
+let opts={},tileTimer
 const touch=new Map()
 const initialPlay=!link.has('frame')&&link.get('demo')!=='0'&&!matchMedia('(prefers-reduced-motion: reduce)').matches
 const controls=[
   ['sun','Sun longitude offset',-180,180,1,0,'°'],
   ['clouds','Cloud amount',0,1.65,.01,1,'%'],
+  ['depth','Cloud depth',.3,1.6,.01,1,'%'],
+  ['shadows','Cloud shadows',0,1,.01,1,'%'],
   ['haze','Haze',0,3,.01,1,'%'],
   ['glint','Water glint',0,3,.01,1,'%'],
   ['exposure','Exposure',-3,3,.05,0,' EV'],
@@ -54,9 +56,11 @@ function updateControls(){
     const el=$(key)
     if(key==='tilt')el.max=Math.min(max,Math.asin(6371/(6371+camera.at[2]))*180/Math.PI+6)
     el.value=v
+    el.closest('.control').hidden=key==='depth' && camera.at[2]>=1350
+    el.style.setProperty('--track',(v-Number(el.min))/(Number(el.max)-Number(el.min))*100+'%')
     el.previousElementSibling.value=(unit==='%'?Math.round(100*v):+v.toFixed(2))+unit
   }
-  $('observed').closest('label').hidden=!scene.field
+  $('observed').closest('label').hidden=!scene.field || camera.at[2]>=1350
   $('observed').checked=opts.guidance!==0
 }
 function updateCaption(){
@@ -87,18 +91,35 @@ function draw(q=2,output=false){
     engine.prepare(scene,region).then(()=>requestDraw(false)).catch(fail)
   }
   const mobile=matchMedia('(pointer: coarse)').matches
-  const pixels=output?4200000:q===0?(camera.at[2]>1350?920000:340000):mobile?1300000:2500000
+  let pixels=output?4200000:q===0?(camera.at[2]>1350?920000:340000):mobile?1300000:2500000
+  if(engine.software && !output){
+    pixels=q===0?86000:camera.at[2]>1350?1280000:650000
+    q=Math.min(q,1)
+  }
   const scale=Math.min(Math.max(output?1.6:1,devicePixelRatio),Math.sqrt(pixels/(w*h)))
   const width=Math.round(w*scale),height=Math.round(h*scale)
   if(canvas.width!==width)canvas.width=width
   if(canvas.height!==height)canvas.height=height
-  engine.render(scene,camera.at,{...opts,...camera.layout(w/h)},q,region)
+  const view=camera.layout(w/h)
+  const degrees=(x,positive,negative)=>Math.abs(x).toFixed(2)+'° '+(x<0?negative:positive)
+  $('position').textContent=degrees(camera.at[0],'N','S')+'   '+degrees(camera.at[1],'E','W')
+  if(!$('comparison').hidden){
+    canvas.style.clipPath='inset('+Math.max(0,(1-w/h/scene.aspect)*50)+'% '+Math.max(0,(1-h/w*scene.aspect)*50)+'%)'
+  }else canvas.style.clipPath=''
+  const zoomed=Math.abs(camera.zoom)>.0001
+  if(index)$('lens').querySelector('span').textContent=(zoomed?Math.round(36*Math.max(1,w/h/scene.aspect)/view.sensor):scene.lens)+' mm'
+  const explore=!playing && !region && (camera.zoom!==0 || camera.at[0]!==camera.base[0] || camera.at[1]!==camera.base[1])
+  clearTimeout(tileTimer)
+  if(!explore)engine.stream(null)
+  else if(q!==0)tileTimer=setTimeout(()=>engine.stream(camera.at,view.sensor,()=>requestDraw(false)),370)
+  engine.render(scene,camera.at,{...opts,...view,explore},q,region)
   $('height').querySelector('span').textContent=Math.round(camera.at[2]).toLocaleString('en-US')+' km'
 }
 function requestDraw(moving=true){
+  clearTimeout(tileTimer)
   clearTimeout(idleTimer)
   if(moving)idleTimer=setTimeout(()=>requestDraw(false),150)
-  if(redraw)return
+  if(redraw)cancelAnimationFrame(redraw)
   redraw=requestAnimationFrame(()=>{redraw=false;draw(moving?0:2)})
 }
 function setCompare(value){
@@ -112,9 +133,19 @@ function setCompare(value){
     updateControls()
     requestDraw(false)
   }
+  if(!value){
+    showDifference(false)
+    canvas.style.clipPath=''
+  }
+  $('original').hidden=!value
   $('compare').setAttribute('aria-pressed',value)
   $('comparison').hidden=!value
   page.classList.toggle('comparing',value)
+}
+function showDifference(value){
+  $('viewer').classList.toggle('diff',value)
+  $('difference').setAttribute('aria-pressed',value)
+  $('difference').textContent=value?'Split view':'Difference'
 }
 function setPlaying(value){
   playing=value
@@ -190,6 +221,7 @@ function togglePlay(){
   setPlaying(!playing)
 }
 function zoom(delta,x,y){
+  setCompare(false)
   pauseForInput()
   camera.scale(delta,x,y)
   updateControls()
@@ -234,7 +266,8 @@ $('play').onclick=togglePlay
 $('back').onclick=()=>select(index-1)
 $('forward').onclick=()=>select(index+1)
 $('compare').onclick=()=>setCompare($('comparison').hidden)
-$('wipe').oninput=()=>$('comparison').style.setProperty('--wipe',$('wipe').value/10+'%')
+$('difference').onclick=()=>showDifference(!$('viewer').classList.contains('diff'))
+$('wipe').oninput=()=>$('viewer').style.setProperty('--wipe',$('wipe').value/10+'%')
 $('observed').onchange=()=>{opts.guidance=+$('observed').checked;requestDraw(false)}
 $('adjust').onclick=()=>editor($('editor').hidden)
 $('close').onclick=()=>editor(false)
@@ -265,6 +298,7 @@ document.addEventListener('keydown',e=>{
   if(e.target.tagName==='INPUT' && ['ArrowRight','ArrowLeft','ArrowUp','ArrowDown',' '].includes(e.key))return
   const actions={' ':togglePlay,arrowleft:()=>select(index-1),arrowright:()=>select(index+1),
     '+':()=>zoom(.31),'=':()=>zoom(.31),'-':()=>zoom(-.31),r:reset,'0':()=>select(0),
+    d:()=>{if(index){if($('comparison').hidden)setCompare(true);$('difference').click()}},
     c:()=>$('compare').click(),s:()=>$('adjust').click(),h:()=>clean($('show').hidden),
     f:()=>$('full').click(),'?':()=>$('info').click()}
   const fn=actions[e.key.toLowerCase()]

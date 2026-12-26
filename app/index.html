@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#030609">
   <title>Orbital · Earth Simulator</title>
   <link rel="icon" href="mark.svg">
@@ -12,8 +13,9 @@
 <body class="loading">
   <main id="viewer" aria-label="Interactive Earth simulation">
     <canvas aria-label="Drag to rotate Earth. Scroll or pinch to zoom. Shift-drag to aim the camera."></canvas>
+    <img alt="Original ISS photograph" id="original" draggable="false" hidden>
     <div id="comparison" hidden>
-      <img alt="Original ISS photograph" id="original" draggable="false">
+      <button class="glass" id="difference" aria-pressed="false" title="Absolute RGB difference (D)">Difference</button>
       <span class="label glass">ISS photograph</span><span class="label glass">Simulation</span>
       <div id="line"><span data-icon="split"></span></div>
       <input id="wipe" type="range" min="0" max="1000" value="500" aria-label="Photo comparison divider">
@@ -36,6 +38,7 @@
   </header>
   <aside id="editor" class="glass" hidden>
     <div class="panel-head"><h2>Simulation</h2><button data-icon="x" aria-label="Close adjustments" id="close"></button></div>
+    <div id="position"></div>
     <div id="sliders"></div>
     <label class="check"><input id="observed" type="checkbox" checked>Use frame cloud coverage</label>
     <div class="actions">
@@ -74,7 +77,7 @@
   <button id="show" class="glass" title="Show controls (H)" data-icon="eye" aria-label="Show controls" hidden></button>
   <dialog id="about">
     <div class="panel-head"><h2>About Orbital</h2><button id="dismiss" data-icon="x" aria-label="Close about"></button></div>
-    <p>Explore a WebGL Earth through 13 photographs from ISS Expedition 72. Each view uses the same lighting and atmosphere. Camera angles are fitted estimates. Cloud coverage follows the photographs where possible, with simulated heights, light and shadows.</p>
+    <p>Explore a WebGL Earth through 13 photographs from ISS Expedition 72. Each view uses the same lighting and atmosphere. Camera angles are fitted estimates. Cloud coverage follows the photographs where possible, with simulated heights, light and shadows. Select Compare to drag between images. Difference shows the absolute RGB difference, with closer matches appearing darker.</p>
     <p id="frame-info"></p>
     <dl>
       <dt>Rotate Earth</dt><dd>Drag</dd>
@@ -83,10 +86,11 @@
       <dt>Change view</dt><dd>← &nbsp; →</dd>
       <dt>Play or pause</dt><dd>Space</dd>
       <dt>Compare photo</dt><dd>C</dd>
+      <dt>Show differences</dt><dd>D</dd>
       <dt>Hide controls</dt><dd>H</dd>
       <dt>Whole Earth</dt><dd>0</dd>
     </dl>
-    <p class="credits">Photographs and cloud masks from <a href="https://eol.jsc.nasa.gov/" target="_blank" rel="noreferrer">NASA JSC</a>. Orbit data via <a href="https://wheretheiss.at/" target="_blank" rel="noreferrer">Where the ISS at?</a> Global maps adapted from <a href="https://www.solarsystemscope.com/textures/" target="_blank" rel="noreferrer">Solar System Scope</a>. <a href="https://s2maps.eu/" target="_blank" rel="noreferrer">Sentinel-2 cloudless</a> by EOX IT Services GmbH, containing modified Copernicus Sentinel data 2016 &amp; 2017. Both under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>. Water masks from <a href="https://global-surface-water.appspot.com/" target="_blank" rel="noreferrer">EC JRC Global Surface Water</a>, adapted from Pekel et al., Nature (2016).</p>
+    <p class="credits">During free exploration, higher resolution tiles load from EOX and EC JRC when available. Photographs and cloud masks from <a href="https://eol.jsc.nasa.gov/" target="_blank" rel="noreferrer">NASA JSC</a>. Orbit data via <a href="https://wheretheiss.at/" target="_blank" rel="noreferrer">Where the ISS at?</a> Global maps adapted from <a href="https://www.solarsystemscope.com/textures/" target="_blank" rel="noreferrer">Solar System Scope</a>. <a href="https://s2maps.eu/" target="_blank" rel="noreferrer">Sentinel-2 cloudless</a> by EOX IT Services GmbH, containing modified Copernicus Sentinel data 2016 &amp; 2017. Both under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>. Water masks from <a href="https://global-surface-water.appspot.com/" target="_blank" rel="noreferrer">EC JRC Global Surface Water</a>, adapted from Pekel et al., Nature (2016).</p>
   </dialog>
   <script type="module" src="main.js"></script>
 </body>

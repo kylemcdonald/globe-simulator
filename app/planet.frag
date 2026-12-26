@@ -8,6 +8,8 @@ uniform vec2 resolution, frame, sensor;
 uniform vec2 offset;
 uniform float altitude, exposure, haze, amount, glint, roughness, saturation, detail;
 uniform float controls, reach, wind;
+uniform vec3 balance;
+uniform float contrast;
 uniform vec4 weather;
 uniform vec4 rect;
 uniform sampler2D landMap, oceans, normals, deck, tile, field;
@@ -72,7 +74,17 @@ void air(inout Ray ray,vec3 p,float h,float ds,float occlusion){
   vec3 k=r+m+ozone*max(0.,1.-abs(h-25.)/14.);
   vec3 t=exp(-k*ds);
   vec3 direct=lightColor(mu,h)*(r*phaseR+m*phaseM)*occlusion;
-  vec3 sky=vec3(.022,.056,.104)*smoothstep(-.118,.15,mu)*(r+m);
+  // Forward-scattered light in the high haze reveals crepuscular shadows.
+  float forward=hg(muView,.77)*exp(-sq((h-4.)/3.9));
+  // A high aerosol layer stays sunlit after the surface goes dark. Its
+  // single scattering is strongly affected by the long shadows of towers.
+  float path=smoothstep(-.096,-.012,mu)*smoothstep(.002,.04,1.-muView)*(1.-smoothstep(.08,.29,mu));
+  float visible=smoothstep(-.023,.032,mu+(h-3.)*.0051);
+  vec3 beam=mix(vec3(.50,.54,.64),vec3(1.,.79,.54),visible);
+  float lit=path*exp(-sq((h-6.4)/3.2))*haze*hg(muView,.81);
+  direct+=.00024*forward*lightColor(mu,h)*occlusion*haze;
+  direct+=.0012*beam*lit*sq(occlusion);
+  vec3 sky=vec3(.022,.056,.104)*smoothstep(-.095,.15,mu)*(r+m)*mix(.61,1.,occlusion);
   ray.light+=ray.trans*((1.-t)/max(k,vec3(1.e-9)))*(direct+sky);
   ray.trans*=t;
 }
@@ -115,27 +127,48 @@ float density(vec3 p, float lod, bool coarse){
   vec3 n=normalize(q);
   vec3 f=weatherMap(n,lod);
   float c=dot(f.xy,vec2(.79,.21))*min(1.,amount)+max(0.,amount-1.)*.37;
-  if(c<.018)return 0.;
+  // Regional ice clouds with wind shear, separate from the convective layer.
+  float ice=0.;
+  if(h>7. && h<12.6 && f.b>.09){
+    vec3 shear=vec3(q.x*.0008,q.y*.0027,q.z*.0018);
+    float veil=noise3(shear);
+    vec3 streaks=q*.022;
+    vec3 windAxis=normalize(vec3(n.z,.02,-n.x));
+    streaks-=.93*windAxis*dot(streaks,windAxis);
+    float thread=noise3(streaks+vec3(.4*veil));
+    float z=(h-9.1-1.44*veil);
+    float regime=smoothstep(.23,.77,veil)*smoothstep(.09,.59,f.b);
+    ice=amount*.056*regime*exp(-2.4*z*z)*smoothstep(.17,.78,thread);
+  }
+  if(c<.018)return ice;
   float main=noise3(q*.0071);
   float updraft=.74*main+.26*noise3(q*.00125);
   float tower=f.b*smoothstep(.26,.93,f.g+.75*(updraft-.52));
+  float spread=weather.z*sat((weather.z-3.)/5.);
   float depth=weather.y*(.45+.70*c)+weather.z*tower*(.14+1.22*updraft);
+  // A broad cap above strong updrafts. The neighborhood term widens the
+  // anvil without reproducing the same footprint at every altitude.
+  if(spread>.1 && h>4. && f.b>.25){
+    float cap=exp(-sq((h-4.-spread*.64-updraft*1.4)/.94));
+    float outflow=smoothstep(.42,.78,f.b+.32*(noise3(q*.0033)-.55));
+    ice+=amount*.139*outflow*cap*smoothstep(.23,.63,f.g+main*.23)*smoothstep(.04,.73,main);
+  }
   float z=(h-weather.x)/max(depth,.18);
   float shape=smoothstep(-.05,.26,z)*(1.-smoothstep(.39,1.02,z));
-  if(shape<=0.)return 0.;
+  if(shape<=0.)return ice;
   float erosion=noise3(q*.024+main*.018);
   if(!coarse)erosion=erosion*.58+.42*noise3(q*.178+erosion*.015);
   float cloud=c+.51*(main-.5)+1.08*(erosion-.515)-.33*(1.-shape);
-  return weather.w*shape*smoothstep(.022,.73,cloud)*(.65+1.61*c);
+  return ice+weather.w*shape*smoothstep(.022,.73,cloud)*(.65+1.61*c);
 }
 float shadow(vec3 p, float h, float u, int steps,float stride){
-  float ds=min(155.,(thick-h)/max(.045,u+.01));
+  float ds=min(198.,(thick-h)/max(.056,u+.016));
   if(ds<=0. || amount<.001) return 1.;
   float occ=0., last=0.;
-  for(int i=0;i<13;i++){
+  for(int i=0;i<22;i++){
     if(i>=steps)break;
     float a=(float(i)+1.)/float(steps);
-    float end=ds*mix(a*a,a,.21);
+    float end=ds*mix(a*a,a,.52);
     float s=mix(last,end,stride);
     occ+=min(4.,density(p+sun*s,1.1,true)*(end-last));
     if(occ>5.2)break;
@@ -152,11 +185,11 @@ void lower(inout Ray ray,vec3 ro,vec3 rd,float start,float end){
   float occ=1., mu=0.;
   vec3 direct=vec3(0.);
   float ambient=0.;
-  float source=.14+.121*hg(muView,.61)+.10*hg(muView,-.32);
+  float source=.14+.137*hg(muView,.61)+.10*hg(muView,-.32);
   float stepAir=min(4.,float(count));
   for(int j=0;j<56;j++){
     if(j>=count || ray.trans.r<.004)break;
-    float t=start+(float(j)+jitter)*ds;
+    float t=start+(float(j)+mix(jitter,.5,smoothstep(.996,.9995,muView)*.96))*ds;
     vec3 p=ro+rd*t;
     float h=max(.0,length(p)-R);
     if(j%4==0){
@@ -167,9 +200,9 @@ void lower(inout Ray ray,vec3 ro,vec3 rd,float start,float end){
       ambient=smoothstep(-.11,.21,mu);
       direct=lightColor(mu,a);
       occ=1.;
-      if(mu>-.035 && mu<.38 && quality>0 && a<thick && reach>0.)
-        occ=shadow(mid,a,mu,quality>1?7:4,.45+.1*jitter);
-      air(ray,mid,a,len,mix(1.,.14+.86*occ,reach));
+      if(mu>-.09 && mu<.43 && quality>0 && a<thick && reach>0.)
+        occ=shadow(mid,a,mu,quality>1?20:8,.15+.7*jitter);
+      air(ray,mid,a,len,mix(1.,.05+.95*occ,reach));
     }
     float c=density(p,0.,false);
     if(c<=.0001)continue;
@@ -209,11 +242,19 @@ vec3 surface(vec3 p,vec3 rd,float footprint){
     vec2 ll=vec2(uv.x*360.-180.,90.-uv.y*180.);
     vec2 coord=(ll-rect.xy)/(rect.zw-rect.xy);
     coord.y=1.-coord.y;
-    float blend=smoothstep(.0,.078,edge(coord))*detail;
+    if(detail>1.5){
+      float north=asinh(tan(clamp(ll.y,-84.9,84.9)*PI/180.));
+      vec2 cell=vec2(uv.x,.5-north/(2.*PI))*rect.z-rect.xy;
+      cell.x-=rect.z*round((cell.x-2.)/rect.z);
+      coord=cell/rect.w;
+    }
+    float blend=smoothstep(.0,.078,edge(coord));
     if(blend>0.){
       float scale=float(textureSize(tile,0).x)/((rect.z-rect.x)*111.);
+      if(detail>1.5)scale=256.*rect.z/(40030.*max(.1,cos(ll.y*PI/180.)));
       vec4 s=textureLod(tile,coord,max(0.,log2(footprint*scale)));
       water=mix(water,sat((1.-s.a)*1.0625),blend);
+      if(s.a<.001)blend=0.;
       vec3 sand=pow(s.rgb,vec3(1.93));
       sand=mix(sand,vec3(dot(sand,vec3(.31,.55,.14))),.24);
       albedo=mix(albedo,sand*.9,blend);
@@ -232,6 +273,7 @@ vec3 surface(vec3 p,vec3 rd,float footprint){
       ao=exp(-textureLod(deck,atlas(q),l).r*amount*3.5);
     }else ao=shadow(p,0.,u,quality>1?13:(quality==1?9:5),.48+.06*jitter);
   }
+  ao=mix(1.,ao,reach);
   vec3 diffuse=(albedo*(.97*lit+.03)*sunlight);
   vec3 sky=vec3(.032,.055,.099)*smoothstep(-.076,.3,u);
   // Isotropic slope distribution, Fresnel and masking. No resolved water waves.
@@ -245,7 +287,7 @@ vec3 surface(vec3 p,vec3 rd,float footprint){
   vec3 ocean=sea*(.26+.67*sat(u))*smoothstep(-.06,.25,u);
   ocean+=vec3(.022,.054,.105)*pow(1.-v,3.)*smoothstep(-.04,.34,u);
   vec3 result=mix(diffuse,highlight*sunlight,water)*ao;
-  result+=mix(albedo*sky,ocean,water)*(.51+.49*ao);
+  result+=mix(albedo*sky,ocean,water)*(.27+.73*ao);
   float cities=pow(sat((props.b-.073)*1.33),1.67);
   result+=vec3(1.,.55,.2)*cities*1.64*(1.-smoothstep(-.21,.035,u))*(1.-water);
   return result;
@@ -291,7 +333,7 @@ vec3 simulate(vec3 rd,float pixel){
   vec3 background=space(rd,tangent);
   if(atm.y<0.){
     float a=length(rd-sun);
-    return background+vec3(.8,.77,1.)*(.76*exp(-sq(a/.089))+.21*exp(-sq(a/.18)))*
+    return background+vec3(.8,.77,1.)*(.74*exp(-sq(a/.067))+.096*exp(-sq(a/.11)))*
           smoothstep(20.,130.,length(cross(eye,sun))-R);
   }
   bool hit=earth.y>0.;
@@ -299,7 +341,7 @@ vec3 simulate(vec3 rd,float pixel){
   float start=max(0.,atm.x);
   Ray ray=Ray(vec3(0.),vec3(1.));
   farView=step(1350.,altitude);
-  thick=weather.x+weather.y*1.55+weather.z*1.34;
+  thick=max(12.6,weather.x+weather.y*1.55+weather.z*1.34);
   float height=farView>.5?4.:max(13.,thick);
   vec2 layer=span(eye,rd,R+height);
   float entry=min(layer.x,stop);
@@ -321,29 +363,32 @@ vec3 simulate(vec3 rd,float pixel){
   vec3 ground=hit?surface(eye+rd*stop,rd,pixel*stop):background;
   // Extra multiple scattering along grazing paths, with a blue stratospheric limb.
   vec3 edgePoint=normalize(eye+rd*(hit?stop:-dot(eye,rd)));
-  float day=smoothstep(-.13,.23,dot(edgePoint,sun));
+  float day=smoothstep(-.085,.23,dot(edgePoint,sun));
   float rim=hit?exp(-max(0.,-tangent)*.0024):exp(-abs(tangent-10.)*.047);
   float sep=length(rd-sun);
   vec3 extra=vec3(.005,.058,.137)*rim*day*(1.-smoothstep(44.,97.,tangent))*mix(.5,1.,farView);
+  extra+=farView*(vec3(.0026,.0041,.0088)*float(hit)+
+            rim*vec3(.00092,.009,.032)*(1.-smoothstep(30.,90.,tangent)));
   vec3 result=ray.light*vec3(.8,.974,1.06)+ray.trans*ground+extra;
   // At sunrise the light is filtered through a long tangent path. The
   // strongest forward scattering comes from a narrow band above the cloud deck.
   float sunUp=length(cross(eye,sun))-R;
   float grazing=(1.-smoothstep(25.,170.,sunUp))*(1.-smoothstep(.04,.125,sep));
-  float film=smoothstep(-.05,.06,dot(normalize(eye),sun)+.34);
   float illum=exp(-sq((sunUp-13.)/26.));
-  float band=exp(-sq((tangent-13.)/3.4));
-  float fringe=exp(-sq((tangent-9.)/7.1));
-  vec3 heightColor=vec3(1.,.065,.007)*fringe+vec3(1.1,.74,.245)*band;
-  float filaments=noise3(edgePoint*23.+vec3(tangent*.1,0.,0.));
+  float band=exp(-sq((tangent-13.)/1.83));
+  float fringe=exp(-sq((tangent-8.)/4.7));
+  vec3 heightColor=vec3(.76,.094,.007)*fringe+vec3(1.1,.74,.245)*band;
+  float filaments=noise3(edgePoint*63.+vec3(tangent*.31,0.,0.));
+  filaments*=noise3(edgePoint*130.+vec3(tangent*.14));
+  filaments=smoothstep(.01,.52,filaments);
   vec3 transmission=sqrt(ray.trans);
   vec3 strip=heightColor*pow(transmission,vec3(.43))*illum*grazing*
-             (3.+22.*exp(-sep*58.))*(.4+1.12*filaments);
-  result*=mix(vec3(1.),vec3(.12,.088,.045),grazing);
+             (.08+21.*exp(-sep*96.))*(.095+1.4*filaments);
+  result*=mix(vec3(1.),vec3(.062,.04,.039),grazing);
   result+=strip;
-  result+=vec3(.52,.39,.96)*(.48*exp(-sq(sep/.010))+.065*exp(-sq(sep/.02)))*grazing;
+  result+=vec3(.52,.39,.96)*(.44*exp(-sq(sep/.009))+.026*exp(-sq(sep/.016)))*grazing;
   result+=vec3(1.1,1.2,1.56)*exp(-sq(sep/.0046))*7.*grazing;
-  result+=vec3(.8,.77,1.)*(.76*exp(-sq(sep/.089))+.21*exp(-sq(sep/.18)))*
+  result+=vec3(.8,.77,1.)*(.74*exp(-sq(sep/.067))+.096*exp(-sq(sep/.11)))*
           (1.-grazing)*smoothstep(20.,130.,sunUp);
   return result;
 }
@@ -360,5 +405,8 @@ void main(){
   color=pow(min(color,vec3(1.)),vec3(.5));
   color*=vec3(.988,1.,.987);
   color=clamp(1.115*color-.039,0.,1.);
+  // Per-capture white balance, preserving neutral highlights.
+  color=pow(color,vec3(contrast));
+  color*=mix(balance,vec3(1.),smoothstep(.64,1.,min(color.r,min(color.g,color.b))));
   frag=vec4(color+(jitter-.5)*.018,1.);
 }

@@ -1,4 +1,5 @@
-import {pose, unit, clamp, R} from './scenes.js'
+import {pose, unit, clamp} from './scenes.js'
+import {coverage, mosaic, footprint} from './tiles.js'
 
 const vertex = `#version 300 es
 void main(){
@@ -110,22 +111,46 @@ export async function createRenderer(canvas, progress=()=>{}) {
   }
   function regionAt(s,cam){
     if(cam[2]>3500)return
-    const {axes,eye}=pose(cam)
-    const dir=axes.slice(6), t=-eye.reduce((a,c,i)=>a+c*dir[i],0)
-    const p=eye.map((x,i)=>x+dir[i]*(t-Math.sqrt(Math.max(0,t*t-cam[2]*(2*R+cam[2])))))
-    const lon=Math.atan2(p[0],p[2])*180/Math.PI, lat=Math.asin(p[1]/Math.hypot(...p))*180/Math.PI
+    const p=footprint(cam)
+    const lon=p.lon*180/Math.PI, lat=p.lat*180/Math.PI
     const contains=key=>{
       if(!key)return false
       const [w,b,e,n]=bounds[key]
-      return lon>=w-1 && lon<=e+1 && lat>=b-1 && lat<=n+1
+      return lon>=w && lon<=e && lat>=b && lat<=n
     }
-    return contains(s.region)?s.region:Object.keys(bounds).find(contains)||s.region
+    return contains(s.region)?s.region:Object.keys(bounds).find(contains)
+  }
+  let request,loaded
+  function stream(cam,sensor,refresh){
+    const region=cam&&coverage(cam,sensor)
+    if(request?.key===region?.key)return
+    request?.controller.abort()
+    request=undefined
+    if(!region || region.key===loaded?.key)return
+    const controller=new AbortController()
+    request={key:region.key,controller}
+    mosaic(region,controller.signal).then(pixels=>{
+      if(controller.signal.aborted)return
+      if(loaded)gl.deleteTexture(loaded.tex)
+      const tex=gl.createTexture()
+      setup(gl.TEXTURE_2D,tex,false,true)
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,pixels)
+      gl.generateMipmap(gl.TEXTURE_2D)
+      loaded={...region,tex}
+      request=undefined
+      refresh()
+    }).catch(()=>{
+      // Retain the bundled maps offline or beyond the imagery footprint.
+      controller.abort()
+    })
   }
   function render(s,cam,opts={},q=2,region=regionAt(s,cam)){
     const {width:w,height:h}=canvas
     const {axes,eye}=pose(cam)
     const base=pose(s.camera)
     maps.tile=textures.get('assets/'+region+'.webp')?.tex
+    const streamed=!region && loaded && opts.explore && cam[2]<3500
+    if(streamed)maps.tile=loaded.tex
     maps.field=textures.get('weather/'+s.id+'.webp')?.tex
     for(const [path,record] of textures){
       if(textures.size<=4)break
@@ -150,14 +175,17 @@ export async function createRenderer(canvas, progress=()=>{}) {
     const scale=opts.sensor??(36/cam[6]*Math.max(1,aspect/s.aspect))
     gl.uniform2f(loc.sensor,scale,scale/aspect)
     gl.uniform2f(loc.offset,0,opts.offset||0)
-    gl.uniform4fv(loc.weather,s.weather)
-    gl.uniform4fv(loc.rect,bounds[region]||[0,0,1,1])
+    const depth=opts.depth??1
+    gl.uniform4fv(loc.weather,[s.weather[0],s.weather[1]*depth,s.weather[2]*depth,s.weather[3]])
+    gl.uniform4fv(loc.rect,streamed?[loaded.x,loaded.y,loaded.tiles,4]:bounds[region]||[0,0,1,1])
     gl.uniform1i(loc.quality,q)
     const [ev,air,width,spec,sat]=s.film
     const distance=clamp((cam[2]-480)/4000,0,1)
+    gl.uniform3fv(loc.balance,s.response.slice(0,3).map(v=>v*(1-distance)+distance))
+    gl.uniform1f(loc.contrast,s.response[3]*(1-distance)+distance)
     const params={
       controls:maps.field?(opts.guidance??1):0,
-      detail:maps.tile?1:0, altitude:cam[2],
+      detail:streamed?2:maps.tile?1:0, altitude:cam[2],
       exposure:(opts.exposure??0)+ev*(1-distance),
       haze:air*(opts.haze??1), amount:opts.clouds??1,
       glint:spec*(opts.glint??1), roughness:width,
@@ -166,5 +194,7 @@ export async function createRenderer(canvas, progress=()=>{}) {
     for(const [name,value] of Object.entries(params))gl.uniform1f(loc[name],value)
     gl.drawArrays(gl.TRIANGLES,0,3)
   }
-  return {gl,render,prepare,regionAt}
+  const debug=gl.getExtension('WEBGL_debug_renderer_info')
+  const software=debug && /swiftshader|llvmpipe|software/i.test(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL))
+  return {gl,render,prepare,regionAt,stream,software}
 }

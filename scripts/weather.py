@@ -50,7 +50,8 @@ def compile_image(file):
         cov*=smooth(x,.19,.23)*smooth(1-y,0,.08)
         # Exclude station hardware before extending neighboring weather statistics.
         edge=int(w*.25)
-        cov[:,:edge]=cov[:,edge:2*edge][:,::-1]*.78
+        patch=np.roll(cov[:,-edge:],int(.07*h),axis=0)
+        cov[:,:edge]=patch*.66*(1-smooth(x[:,:edge],.19,.25))+cov[:,:edge]*smooth(x[:,:edge],.19,.25)
     if frame==862085:
         # Isolate near-neutral cloud from desert and sea.
         cov=smooth(green,.32,.82)*smooth(blue-red,-.035,.04)*smooth(red-blue,-.26,-.05)
@@ -66,10 +67,15 @@ def compile_image(file):
         cov=(.105+smooth(abs(x-.51),.1,.32)*.32+.18*mask)*(.5+.5*smooth(detail,-.14,.09))
         cov+=smooth(detail,.05,.3)*.46
     if frame==742575:
-        cov=smooth(detail,-.025,.23)*.64+smooth(red,.15,.9)*.13+.06
-        cov*=1-smooth(x,.975,1.)
+        cov=smooth(detail,.018,.195)*.99+smooth(red,.48,.98)*.27+.018
+        span=w-int(.974*w)
+        cov[:,-span:]=cov[:,-2*span:-span][:,::-1]
     if frame==838362:
-        cov=smooth(detail,-.08,.11)*.52+.235
+        cov=smooth(detail,-.06,.115)*.54+.17
+        # Reject sky and stray light around the optical axis.
+        cov=np.where((abs(x-.5)<.10)|(y<.4)|(y>.75),np.roll(cov,w//4,axis=1),cov)
+        cov[:int(h*.40)]=.35
+        cov[int(h*.75):]=.26
     # R local fractional coverage, G neighborhood, B cell development potential.
     cov=np.float32(np.clip(cov,0,1))
     neighborhood=blur(cov,4.8)
@@ -77,6 +83,11 @@ def compile_image(file):
     cells=smooth(regional,.045,.51)
     if frame==617674:
         cells=np.clip(cells+smooth(neighborhood,.28,.79)*.4,0,1)
+    if frame==742575:
+        cores=blur(cv2.dilate(np.float32(smooth(detail,.08,.3)),np.ones((7,7),'uint8')),9)
+        cells=np.clip(cores*1.47+regional*.34,0,1)
+        neighborhood=np.maximum(neighborhood,cores*.76)
+        cov=np.maximum(cov,cores*.68)
     field=np.stack([cov,neighborhood,cells],axis=-1)
     Image.fromarray(np.uint8(field*255)).save(f'app/weather/{frame}.webp',quality=90)
 
