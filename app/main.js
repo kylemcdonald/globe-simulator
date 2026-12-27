@@ -37,8 +37,7 @@ let playing = false,
   sequence = 0,
   redraw = false,
   loadingRegion = ''
-let opts = {},
-  tileTimer
+let opts = {}
 const touch = new Map()
 const initialPlay =
   link.get('demo') === '1' ||
@@ -172,14 +171,10 @@ function draw(output = false) {
   if (index)
     $('lens').querySelector('span').textContent =
       (zoomed ? Math.round((36 * Math.max(1, w / h / scene.aspect)) / view.sensor) : scene.lens) + ' mm'
-  const explore =
-    !playing &&
-    !region &&
-    (camera.zoom !== 0 || camera.at[0] !== camera.base[0] || camera.at[1] !== camera.base[1])
-  clearTimeout(tileTimer)
-  if (!explore) engine.stream(null)
-  else tileTimer = setTimeout(() => engine.stream(camera.at, view.sensor, () => requestDraw()), 370)
-  engine.render(scene, camera.at, { ...opts, ...view, explore }, region)
+  const explore = !playing && (camera.zoom !== 0 || camera.at.some((v, i) => v !== camera.base[i]))
+  engine.stream(explore ? camera.at : null, view.sensor, requestDraw)
+  const blending = engine.render(scene, camera.at, { ...opts, ...view, explore }, region)
+  if (blending) requestDraw()
   $('height').querySelector('span').textContent =
     Math.round(camera.at[2]).toLocaleString('en-US') + ' km'
 }

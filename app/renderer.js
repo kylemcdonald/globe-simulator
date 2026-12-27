@@ -27,7 +27,17 @@ export async function createRenderer(canvas, progress = () => {}) {
   const ready = []
   const lowMemory = matchMedia('(pointer: coarse)').matches || navigator.deviceMemory <= 4
   const max = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), lowMemory ? 4096 : 8192)
-  const slots = ['landMap', 'oceans', 'normals', 'deck', 'tile', 'field', 'turbulence']
+  const slots = [
+    'landMap',
+    'oceans',
+    'normals',
+    'deck',
+    'tile',
+    'field',
+    'turbulence',
+    'localMap',
+    'oldMap',
+  ]
   function shader(kind, src) {
     const s = gl.createShader(kind)
     gl.shaderSource(s, src)
@@ -150,54 +160,75 @@ export async function createRenderer(canvas, progress = () => {}) {
   function prepare(s, region = s.region) {
     return Promise.all([
       s.field && cached('weather/' + s.id + '.webp?v=2'),
-      region && cached('assets/' + region + '.webp'),
+      region && cached('assets/' + region + '.webp?v=2'),
     ])
   }
   function regionAt(s, cam) {
-    if (cam[2] > 3500) return
+    if (cam[2] >= 4000) return
     const p = footprint(cam)
     const lon = (p.lon * 180) / Math.PI,
       lat = (p.lat * 180) / Math.PI
     const contains = (key) => {
       if (!key) return false
       const [w, b, e, n] = bounds[key]
-      return lon >= w && lon <= e && lat >= b && lat <= n
+      // Keep the map loaded until it has faded completely at the edges.
+      return (
+        lon >= w - (e - w) * 0.6 &&
+        lon <= e + (e - w) * 0.6 &&
+        lat >= b - (n - b) * 0.6 &&
+        lat <= n + (n - b) * 0.6
+      )
     }
     return contains(s.region) ? s.region : Object.keys(bounds).find(contains)
   }
-  let request, loaded
+  // Keep a single in-flight request, plus the two images involved in the
+  // current dissolve. The previous image retains its own world coordinates.
+  let request, loaded, previous
   function stream(cam, sensor, refresh) {
-    const region = cam && coverage(cam, sensor)
-    if (request?.key === region?.key) return
-    request?.controller.abort()
-    request = undefined
-    if (!region || region.key === loaded?.key) return
+    const area = cam && coverage(cam, sensor, lowMemory ? 4 : 6)
+    if (request && request.key !== area?.key) {
+      clearTimeout(request.timer)
+      request.controller.abort()
+      request = undefined
+    }
+    if (!area || request || area.key === loaded?.key) return
     const controller = new AbortController()
-    request = { key: region.key, controller }
-    mosaic(region, controller.signal)
-      .then((pixels) => {
+    const timer = setTimeout(async () => {
+      const timeout = setTimeout(() => controller.abort(), 20000)
+      try {
+        const pixels = await mosaic(area, controller.signal)
         if (controller.signal.aborted) return
-        if (loaded) gl.deleteTexture(loaded.tex)
         const tex = gl.createTexture()
         setup(gl.TEXTURE_2D, tex, false, true)
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
         gl.generateMipmap(gl.TEXTURE_2D)
-        loaded = { ...region, tex }
-        request = undefined
+        if (previous) gl.deleteTexture(previous.tex)
+        previous = loaded
+        loaded = { ...area, tex, start: performance.now() }
         refresh()
-      })
-      .catch(() => {
-        // Retain the bundled maps offline or beyond the imagery footprint.
+      } catch {
+        // Bundled maps stay available offline. Allow retry on the next move.
         controller.abort()
-      })
+      } finally {
+        clearTimeout(timeout)
+        if (request?.controller === controller) request = undefined
+      }
+    }, 165)
+    request = { key: area.key, controller, timer }
   }
   function render(s, cam, opts = {}, region = regionAt(s, cam)) {
     const { width: w, height: h } = canvas
     const { axes, eye } = pose(cam)
     const base = pose(s.camera)
-    maps.tile = textures.get('assets/' + region + '.webp')?.tex
-    const streamed = !region && loaded && opts.explore && cam[2] < 3500
-    if (streamed) maps.tile = loaded.tex
+    maps.tile = textures.get('assets/' + region + '.webp?v=2')?.tex
+    const streamed = opts.explore && loaded && cam[2] < 4000
+    const fade = streamed ? clamp((performance.now() - loaded.start) / 510, 0, 1) : 1
+    if (fade === 1 && previous) {
+      gl.deleteTexture(previous.tex)
+      previous = undefined
+    }
+    maps.localMap = streamed && loaded.tex
+    maps.oldMap = streamed && previous?.tex
     maps.field = textures.get('weather/' + s.id + '.webp?v=2')?.tex
     for (const [path, record] of textures) {
       if (textures.size <= 4) break
@@ -208,7 +239,7 @@ export async function createRenderer(canvas, progress = () => {}) {
     }
     slots.forEach((name, i) => {
       gl.activeTexture(gl.TEXTURE0 + i)
-      gl.bindTexture(i === 6 ? gl.TEXTURE_3D : gl.TEXTURE_2D, maps[name] || maps.oceans)
+      gl.bindTexture(name === 'turbulence' ? gl.TEXTURE_3D : gl.TEXTURE_2D, maps[name] || maps.oceans)
     })
     gl.viewport(0, 0, w, h)
     gl.uniform3fv(loc.eye, eye)
@@ -224,10 +255,20 @@ export async function createRenderer(canvas, progress = () => {}) {
     gl.uniform2f(loc.offset, 0, opts.offset || 0)
     const depth = opts.depth ?? 1
     gl.uniform4fv(loc.weather, [s.weather[0], s.weather[1] * depth, s.weather[2] * depth, s.weather[3]])
-    gl.uniform4fv(
-      loc.rect,
-      streamed ? [loaded.x, loaded.y, loaded.tiles, 4] : bounds[region] || [0, 0, 1, 1],
-    )
+    gl.uniform4fv(loc.rect, bounds[region] || [0, 0, 1, 1])
+    const windowOf = (image) =>
+      streamed && image ? [image.x, image.y, image.tiles, image.size] : [0, 0, 0, 0]
+    gl.uniform4fv(loc.localRect, windowOf(loaded))
+    gl.uniform4fv(loc.oldRect, windowOf(previous))
+    gl.uniform1f(loc.transition, fade * fade * (3 - 2 * fade))
+    let detail = 0
+    if (maps.tile) {
+      const [w, b, e, n] = bounds[region]
+      const center = footprint(cam)
+      const dx = Math.abs(((center.lon * 180) / Math.PI - w) / (e - w) - 0.5)
+      const dy = Math.abs(((center.lat * 180) / Math.PI - b) / (n - b) - 0.5)
+      detail = clamp((1.1 - Math.max(dx, dy)) / 0.6, 0, 1)
+    }
     const [ev, air, width, spec, sat] = s.film
     const distance = clamp((cam[2] - 480) / 4000, 0, 1)
     gl.uniform3fv(
@@ -237,7 +278,7 @@ export async function createRenderer(canvas, progress = () => {}) {
     gl.uniform1f(loc.contrast, s.response[3] * (1 - distance) + distance)
     const params = {
       controls: maps.field ? (opts.guidance ?? 1) : 0,
-      detail: streamed ? 2 : maps.tile ? 1 : 0,
+      detail,
       altitude: cam[2],
       depth,
       exposure: (opts.exposure ?? 0) + ev * (1 - distance),
@@ -251,6 +292,7 @@ export async function createRenderer(canvas, progress = () => {}) {
     }
     for (const [name, value] of Object.entries(params)) gl.uniform1f(loc[name], value)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
+    return fade < 1
   }
   const debug = gl.getExtension('WEBGL_debug_renderer_info')
   const software =

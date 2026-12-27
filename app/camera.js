@@ -80,7 +80,7 @@ export class Camera {
     const b = this.base[2],
       oldZoom = this.zoom
     const min = Math.log(b / 18900) - this.wide
-    const max = Math.log(b / Math.min(b, 420)) + Math.log(680 / (this.scene.lens || 50))
+    const max = Math.log(b / Math.min(b, 420)) + Math.log(1200 / (this.scene.lens || 50))
     this.zoom = clamp(this.zoom + delta, min, max)
     if (this.zoom === oldZoom) return
     const focus = this.cursor(x, y)

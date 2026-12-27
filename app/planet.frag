@@ -11,7 +11,9 @@ uniform float controls, reach, wind, depth;
 uniform vec3 balance;
 uniform float contrast;
 uniform vec4 weather;
-uniform vec4 rect;
+uniform vec4 rect,localRect,oldRect;
+uniform sampler2D localMap,oldMap;
+uniform float transition;
 uniform sampler2D landMap, oceans, normals, deck, tile, field;
 uniform sampler3D turbulence;
 
@@ -274,6 +276,35 @@ void lower(inout Ray ray,vec3 ro,vec3 rd,float start,float end){
   }
 }
 
+// Both the bundled and streamed mosaics store reflectance plus a water
+// mask. Fade between complete materials so shorelines and glint agree.
+struct Material {vec3 albedo; vec3 sea; float water;};
+Material combine(Material a,Material b,float amount){
+  return Material(mix(a.albedo,b.albedo,amount),mix(a.sea,b.sea,amount),mix(a.water,b.water,amount));
+}
+Material sampleTile(Material base,sampler2D source,vec2 coord,float width,float weight){
+  weight*=smoothstep(0.,.086,edge(coord));
+  if(weight<=0.)return base;
+  vec4 s=textureLod(source,coord,log2(max(1.,width)));
+  if(s.a<.001)return base;
+  vec3 sand=pow(s.rgb,vec3(1.93));
+  sand=mix(sand,vec3(dot(sand,vec3(.31,.55,.14))),.24);
+  float shallow=smoothstep(.16,.55,s.g)*smoothstep(.012,.19,s.g-s.r);
+  vec3 sea=vec3(.0009,.013,.043)+vec3(.006,.208,.27)*shallow;
+  return combine(base,Material(sand*.9,sea,sat((1.-s.a)*1.0625)),weight);
+}
+Material mercator(Material base,sampler2D source,vec4 grid,vec2 uv,float foot,float density){
+  if(grid.z==0.)return base;
+  vec2 cell=uv*grid.z-grid.xy;
+  cell.x-=grid.z*round((cell.x-.5*grid.w)/grid.z);
+  float scale=256.*grid.z/40030.;
+  // A broader coverage request should never obscure better bundled data.
+  float finer=smoothstep(.75,1.36,scale/max(.001,density));
+  float width=foot*scale;
+  float weight=(1.-farView)*finer*(1.-smoothstep(5.,18.,width));
+  return sampleTile(base,source,cell/grid.w,width,weight);
+}
+
 vec3 surface(vec3 p,vec3 rd,float footprint){
   vec3 n=normalize(p);
   vec2 uv=atlas(n);
@@ -281,34 +312,31 @@ vec3 surface(vec3 p,vec3 rd,float footprint){
   float l=max(0.,log2(footprint/4.89));
   vec3 land=textureLod(landMap,uv,l).rgb;
   vec3 props=textureLod(normals,uv,max(l-1.,0.)).rgb;
-  float water=textureLod(oceans,uv,l).r;
-  vec3 sea=vec3(.0009,.013,.043);
-  vec3 albedo=pow(land,vec3(2.08))*vec3(.78,.77,.76);
-  // High-resolution Sentinel-2 mosaic with JRC surface water in alpha.
+  Material base=Material(pow(land,vec3(2.08))*vec3(.78,.77,.76),
+                         vec3(.0009,.013,.043),textureLod(oceans,uv,l).r);
+  float density=0.;
+  float cosine=max(.08,length(n.xz));
+  // Use atan with both coordinates to retain precision close to the poles.
+  float lat=atan(n.y,cosine);
   if(detail>0.){
-    vec2 ll=vec2(uv.x*360.-180.,90.-uv.y*180.);
+    vec2 ll=vec2(uv.x*360.-180.,lat*180./PI);
     vec2 coord=(ll-rect.xy)/(rect.zw-rect.xy);
     coord.y=1.-coord.y;
-    if(detail>1.5){
-      float north=asinh(tan(clamp(ll.y,-84.9,84.9)*PI/180.));
-      vec2 cell=vec2(uv.x,.5-north/(2.*PI))*rect.z-rect.xy;
-      cell.x-=rect.z*round((cell.x-2.)/rect.z);
-      coord=cell/rect.w;
-    }
-    float blend=smoothstep(.0,.078,edge(coord));
-    if(blend>0.){
-      float scale=float(textureSize(tile,0).x)/((rect.z-rect.x)*111.);
-      if(detail>1.5)scale=256.*rect.z/(40030.*max(.1,cos(ll.y*PI/180.)));
-      vec4 s=textureLod(tile,coord,max(0.,log2(footprint*scale)));
-      water=mix(water,sat((1.-s.a)*1.0625),blend);
-      if(s.a<.001)blend=0.;
-      vec3 sand=pow(s.rgb,vec3(1.93));
-      sand=mix(sand,vec3(dot(sand,vec3(.31,.55,.14))),.24);
-      albedo=mix(albedo,sand*.9,blend);
-      float shallow=smoothstep(.16,.55,s.g)*smoothstep(.012,.19,s.g-s.r);
-      sea+=blend*vec3(.006,.208,.27)*shallow;
-    }
+    float scale=float(textureSize(tile,0).x)/((rect.z-rect.x)*111.);
+    base=sampleTile(base,tile,coord,footprint*scale,detail*(1.-farView));
+    density=scale*detail*smoothstep(.0,.086,edge(coord));
   }
+  if(localRect.z>0. && abs(lat)<1.4844){
+    vec2 xy=vec2(uv.x,.5-asinh(n.y/cosine)/(2.*PI));
+    Material current=mercator(base,localMap,localRect,xy,footprint/cosine,density);
+    if(transition<1.){
+      Material old=mercator(base,oldMap,oldRect,xy,footprint/cosine,density);
+      current=combine(old,current,transition);
+    }
+    base=current;
+  }
+  float water=base.water;
+  vec3 sea=base.sea,albedo=base.albedo;
   vec3 east=normalize(vec3(n.z,0.,-n.x));
   vec3 sn=normalize(n+(east*(props.r-.5)+cross(n,east)*(props.g-.5))*.84);
   float lit=max(0.,dot(sn,sun));

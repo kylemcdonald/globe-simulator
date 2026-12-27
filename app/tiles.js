@@ -12,73 +12,91 @@ export function footprint(cam) {
   return { lon: Math.atan2(p[0], p[2]), lat: Math.asin(p[1] / Math.hypot(...p)), range }
 }
 
-export function coverage(cam, sensor) {
+// Choose a footprint in physical units. Round outward to whole tiles and
+// keep the center stable across small pans. The parent water mask covers
+// four image tiles at the highest zoom.
+export function coverage(cam, sensor, size = 6) {
   const { lat, lon, range } = footprint(cam)
-  if (Math.abs(lat) > 1.46 || cam[2] > 3150 || range * sensor > 1950) return
-  const zoom = clamp(
-    Math.round(Math.log2((2.95 * 2 * Math.PI * R * Math.cos(lat)) / (range * sensor))),
-    5,
-    12,
-  )
+  const span = range * sensor
+  if (Math.abs(lat) > 1.46 || range <= 0 || cam[2] > 3800 || span > 2600) return
+  const perimeter = 2 * Math.PI * R * Math.cos(lat)
+  const zoom = clamp(Math.floor(Math.log2((1.08 * size * perimeter) / span)), 5, 14)
   const tiles = 2 ** zoom
   const u = tiles * (lon / (2 * Math.PI) + 0.5)
   const v = tiles * (0.5 - Math.asinh(Math.tan(lat)) / (2 * Math.PI))
-  const x = Math.round(u) - 2,
-    y = clamp(Math.round(v) - 2, 0, tiles - 4)
-  return { x, y, tiles, zoom, key: [x, y, zoom].join('/') }
+  const x = Math.round(u) - size / 2,
+    y = clamp(Math.round(v) - size / 2, 0, tiles - size)
+  return { x, y, tiles, zoom, size, key: [x, y, zoom].join('/') }
 }
 
-export async function mosaic({ x, y, tiles, zoom }, signal) {
-  const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
-  ctx.canvas.width = ctx.canvas.height = 1024
-  const water = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
-  water.canvas.width = water.canvas.height = 1024
-  const paint = async (url, context, i, j) => {
+export async function mosaic({ x, y, tiles, zoom, size }, signal) {
+  const width = 256 * size
+  function surface() {
+    const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
+    ctx.canvas.width = ctx.canvas.height = width
+    return ctx
+  }
+  const rgb = surface(),
+    water = surface()
+  const read = async (url) => {
     const r = await fetch(url, { signal, referrerPolicy: 'no-referrer', credentials: 'omit' })
     if (!r.ok) throw Error('Tile unavailable')
-    const bmp = await createImageBitmap(await r.blob())
-    context.drawImage(bmp, i * 256, j * 256)
-    bmp.close()
+    return createImageBitmap(await r.blob())
   }
+  const masks = new Map()
+  const maskZoom = Math.min(13, zoom)
+  const factor = 2 ** (zoom - maskZoom)
+  const source = 256 / factor
   let cursor = 0
   async function worker() {
-    while (cursor < 16) {
+    while (cursor < size * size) {
       const k = cursor++,
-        i = k % 4,
-        j = Math.floor(k / 4)
+        i = k % size,
+        j = Math.floor(k / size)
       const a = (x + i + tiles) % tiles,
         b = y + j
-      await Promise.all([
-        paint(
+      const key = [maskZoom, Math.floor(a / factor), Math.floor(b / factor)].join('/')
+      if (!masks.has(key))
+        masks.set(
+          key,
+          read(
+            'https://storage.googleapis.com/global-surface-water/tiles2021/occurrence/' + key + '.png',
+          ),
+        )
+      const [image, mask] = await Promise.all([
+        read(
           'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/' +
-            zoom +
-            '/' +
-            b +
-            '/' +
-            a +
+            [zoom, b, a].join('/') +
             '.jpg',
-          ctx,
-          i,
-          j,
         ),
-        paint(
-          'https://storage.googleapis.com/global-surface-water/tiles2021/occurrence/' +
-            zoom +
-            '/' +
-            a +
-            '/' +
-            b +
-            '.png',
-          water,
-          i,
-          j,
-        ),
+        masks.get(key),
       ])
+      rgb.drawImage(image, i * 256, j * 256)
+      image.close()
+      water.drawImage(
+        mask,
+        (a % factor) * source,
+        (b % factor) * source,
+        source,
+        source,
+        i * 256,
+        j * 256,
+        256,
+        256,
+      )
     }
   }
-  await Promise.all(Array.from({ length: 3 }, worker))
-  const pixels = ctx.getImageData(0, 0, 1024, 1024)
-  const mask = water.getImageData(0, 0, 1024, 1024).data
+  try {
+    await Promise.all(Array.from({ length: 4 }, worker))
+  } finally {
+    for (const pending of masks.values())
+      pending.then(
+        (bmp) => bmp.close(),
+        () => {},
+      )
+  }
+  const pixels = rgb.getImageData(0, 0, width, width)
+  const mask = water.getImageData(0, 0, width, width).data
   for (let i = 3; i < mask.length; i += 4) {
     if (pixels.data[i] === 0) continue
     pixels.data[i] = 255 - Math.round(240 * clamp((mask[i] - 34) / 136, 0, 1))
