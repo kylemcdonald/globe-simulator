@@ -558,7 +558,7 @@ void main(){
     bind()
     prepareClouds(view, opts)
     // Waves are too small to see from orbit. Their statistics still set the glint.
-    waves(view.height < 60 ? view.time : 0)
+    waves(view.height < 60 ? (view.time ?? 0) : 0)
     target(1, [])
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     gl.viewport(0, 0, w, h)
@@ -576,6 +576,7 @@ void main(){
       shift: view.shift,
       roughness: view.roughness,
       glint: view.glint * (opts.glint ?? 1),
+      glare: view.glare ?? 1,
       shadows: opts.shadows ?? 1,
       bank: view.bank ?? 0,
       detail: view.detail ?? 0,
@@ -670,6 +671,7 @@ void main(){
         response: s.response.map((v, i) => mix(v, neutral.response[i])),
         roughness: mix(roughness, neutral.film[2]),
         glint: mix(glint, neutral.film[3]),
+        glare: mix(s.glare ?? 1, 1),
         lens: [sensor / 2, sensor / 2 / aspect],
         shift: 2 * (opts.offset || 0),
         detail,

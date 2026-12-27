@@ -177,6 +177,7 @@ export const scenes = presets.map(
     aspect: [420661, 421839, 487315, 742575, 838362].includes(id) ? 4928 / 2768 : 1.5,
     film: looks[id].slice(0, 4),
     response: looks[id].slice(4),
+    glare: { 838362: 9, 487315: 1.5 }[id],
     field: id !== 0 && id !== 487315,
   }),
 )

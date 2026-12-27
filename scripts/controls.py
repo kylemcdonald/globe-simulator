@@ -186,6 +186,9 @@ def photo(scene, base):
     low = cover**0.62 * (1 - icy * (0.1 + 0.75 * calm))
     height = 0.75 + 0.55 * depth + (0.35 + 0.65 * smooth(cells, 0.35, 0.95)) * (0.25 * depth + 0.72 * tower) * smooth(cells, 0.1, 0.9)
     sheet = np.clip(sheeted * (0.6 + 0.5 * calm), 0, 1)
+    if frame == 394498:
+        # Veils of cirrus stream over the islands, outside of the cloud mask.
+        ice = np.maximum(ice, 0.9 * field[..., 1])
     if frame == 617674:
         ice = np.maximum(ice, 0.85 * smooth(cells, 0.62, 0.98) * smooth(soft, 0.3, 0.6))
     layers = np.dstack([low, height / 16, ice, sheet])
@@ -206,6 +209,23 @@ def photo(scene, base):
     outer = outer * (1 + np.clip(ring, 0, 1) * (np.clip(mean / np.maximum(level, 0.02), 0.3, 1.6) - 1))
     save(frame, outer + (seen - outer) * weight[..., None])
     return dict(name=str(frame), lat=round(lat, 4), lon=round(lon, 4), size=size, heading=0, towers=1)
+
+
+def sunrise(base):
+    """Banks of cloud at the limb of the Namibian sunrise, too dark in the photograph to measure."""
+    lat, lon, size = -29.2, 36.6, 2600
+    n = grid(lat, lon, size)
+    rng = np.random.default_rng(487315)
+    bank = sum(blur(rng.standard_normal((SIZE, SIZE)), s) * s for s in (5, 13, 30))
+    bank = smooth(bank / bank.std(), -0.5, 1.3)
+    fine = sum(blur(rng.standard_normal((SIZE, SIZE)), s) * s for s in (3, 9))
+    fine = smooth(fine / fine.std(), -0.8, 1.2)
+    layers = np.dstack([0.75 * bank * fine, (1.5 + 5.5 * bank) / 16, 0.9 * bank, 0.5 * bank])
+    x = np.abs((np.arange(SIZE) + 0.5) / SIZE - 0.5)
+    weight = 1 - smooth(np.hypot(*np.meshgrid(x, x)), 0.32, 0.49)
+    outer = lookup(base, n)
+    save("487315", outer + (layers - outer) * weight[..., None])
+    return dict(name="487315", lat=lat, lon=lon, size=size, heading=0, towers=1)
 
 
 # The flight ends at a sandbar placed near Caroline Island in the central Pacific.
@@ -253,13 +273,15 @@ def descent(base):
     far = np.dstack([np.clip(cover * 1.02, 0, 1), (1.7 + 7.2 * deep) / 16, 0.62 * smooth(wide, 0.16, 0.75), 0 * wide])
     outer = lookup(base, n)
     # The approach is described by the finer patch below. Keep the water around it open.
-    clear = smooth(np.hypot(x / 1.15, z + 60), 105, 165)
+    rng = np.random.default_rng(31)
+    ragged = sum(blur(rng.standard_normal((SIZE, SIZE)), s) * s for s in (5, 12, 26))
+    clear = 0.25 + 0.75 * smooth(np.hypot(x / 1.15, z + 60) + 45 * ragged / ragged.std(), 40, 340)
     far[..., 0] *= clear
     far[..., 2] *= 0.25 + 0.75 * clear
     far = outer + (far - outer) * weight[..., None]
     save("descent", far)
 
-    size = 400
+    size = 580
     b = ((np.arange(SIZE) + 0.5) / SIZE - 0.5) * size
     x, z = np.meshgrid(b, -b)
     z = z - 60
@@ -291,8 +313,12 @@ def descent(base):
     patch = grid(clat, clon, size, turn)
     p = patch @ basis(lat, lon, heading).T
     around = grid_sample(far, p, 2800)
-    weight = 1 - smooth(np.hypot(x / 1.15, z + 60), 118, 168)
+    away = np.hypot(x / 1.1, z + 60) + 12 * ragged
+    weight = 1 - smooth(away, 205, 268)
     near = np.dstack([np.clip(cover, 0, 1), height / 16, ice, 0 * ice])
+    # Let the regional weather in gradually, so no edge shows from orbit.
+    share = smooth(away, 60, 230)[..., None]
+    near = np.maximum(near, around * share * [0.9, 1, 0.8, 1])
     save("approach", around + (near - around) * weight[..., None], 96)
     return [
         dict(name="descent", lat=lat, lon=lon, size=2800, heading=heading, towers=1),
@@ -324,12 +350,14 @@ def main():
     todo = [s for s in scenes() if s["id"] in PHOTOS and (not args.only or str(s["id"]) in args.only)]
     with ProcessPoolExecutor(5, get_context("spawn"), initializer=load, initargs=(cache,)) as pool:
         jobs = [pool.submit(photo_job, s) for s in todo]
+        if not args.only or "487315" in args.only:
+            jobs.append(pool.submit(sunrise_job))
         if not args.only or "descent" in args.only:
             jobs.append(pool.submit(descent_job))
         fresh = [p for job in jobs for p in job.result()]
     path = OUT / "patches.json"
     old = json.loads(path.read_text()) if args.only else []
-    names = [str(i) for i in PHOTOS] + ["descent", "approach"]
+    names = [str(i) for i in PHOTOS] + ["487315", "descent", "approach"]
     found = {p["name"]: p for p in old + fresh}
     path.write_text(json.dumps([found[n] for n in names if n in found], indent=1) + "\n")
 
@@ -342,6 +370,10 @@ def load(cache):
 
 def photo_job(scene):
     return [photo(scene, np.asarray(BASE))]
+
+
+def sunrise_job():
+    return [sunrise(np.asarray(BASE))]
 
 
 def descent_job():

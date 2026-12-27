@@ -2,7 +2,7 @@
 uniform vec3 eye;
 uniform mat3 axes;
 uniform vec2 resolution, lens; // half extents of the image plane
-uniform float height, exposure, seaTime, shift, roughness, glint, shadows, bank, detail, transition;
+uniform float height, exposure, seaTime, shift, roughness, glint, glare, shadows, bank, detail, transition;
 uniform vec4 rect, localRect, oldRect;
 uniform mat3 response;
 uniform sampler2DArray veilMap;
@@ -61,7 +61,7 @@ float cloud(vec2 m,float h,float foot,int octaves,out float size){
   float amp=boil*min(1.25,.36*size),mid=boil*min(.34,.26*size),low=boil*min(.11,.13*size);
   if(d<-amp*.5)return d;
   // Billows taper off away from the dome, so none break loose from it.
-  float hold=smoothstep(-amp*.5,-amp*.12,d);
+  float hold=smoothstep(-amp*.36,-amp*.02,d);
   if(foot<4.){
     vec4 n=textureLod(noiseMap,q/7.9,log2(max(1.,foot*16.2)));
     d+=hold*amp*(1.9*(n.x-.70)-.06);
@@ -81,6 +81,8 @@ float opacity(float d,float size,float foot){
   float w=max(.05+.05*min(size,3.),foot*.55);
   // From afar, a small cloud averages with the gaps around and inside of it.
   float dense=mix(1.,.05+.95*sq(smoothstep(.05,2.2,size)),smoothstep(.04,.5,foot));
+  // Shreds thinner than a step of the ray would only add noise. Let them evaporate.
+  d-=.035*(1.-smoothstep(.02,.12,foot));
   return 21.*dense*sq(sat(d/w));
 }
 
@@ -503,7 +505,9 @@ void main(){
   vec3 beam=sqrt(solarDisk)*SUNLIGHT*tint;
   // Glare spans a similar share of the frame for every lens.
   edge/=sqrt(clamp(lens.y/.414,.04,1.));
-  color+=beam*(1.1*exp(-sq(edge/.0165))+.10*exp(-sq(edge/.036))+.014*exp(-edge/.055));
+  color+=beam*(1.1*exp(-sq(edge/.0165))+.10*exp(-sq(edge/.036))+.014*exp(-edge/.055))
+    // Some of the photographs scatter more light within the lens.
+    +(glare-1.)*SUNLIGHT*vec3(1.,.8,1.)*(.010*exp(-edge/.045)+.0035*exp(-edge/.13));
   color*=exp2(exposure);
   color=film(color);
   vec3 graded=pow(clamp(response*pow(color,vec3(2.2)),0.,1.),vec3(1./2.2));

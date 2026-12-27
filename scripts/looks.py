@@ -16,6 +16,7 @@ from playwright.sync_api import sync_playwright
 
 PATH = Path("app/looks.json")
 GRID = (36, 24)
+# The globe has no photograph, and the sunrise is almost entirely black. Both are set by hand.
 # Haze is hard to tell from cloud light when the Sun is on the horizon.
 LOW_SUN = 0.9
 # Channel mixing shared with the flight. Each photograph may move a little away from it.
@@ -81,7 +82,7 @@ def main():
         page.goto(args.url)
         page.wait_for_function("!!window.shoot", timeout=60000)
         for key in looks:
-            if key == "0" or (args.only and int(key) not in args.only):
+            if key in ("0", "487315") or (args.only and int(key) not in args.only):
                 continue
             photo = cv2.imread(f"app/photos/{key}.jpg")
             ref = np.vstack([blocks(photo), bright(photo)])

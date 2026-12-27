@@ -104,7 +104,10 @@ bool resident(ivec3 cell,float size,uint seed,out vec3 n){
   float l=length(q);n=q/l;
   return abs(l-R)<size*.5;
 }
+// Each scale samples the tiling volume along its own axes, so repeats never line up.
 vec3 noiseAt(vec3 n,float period,float foot){
+  float a=period*2.399,c=cos(a),s=sin(a),b=period*1.37+.6,d=cos(b),e=sin(b);
+  n=vec3(c*n.x-s*n.y,s*n.x+c*n.y,n.z);n=vec3(n.x,d*n.y-e*n.z,e*n.y+d*n.z);
   return textureLod(noiseMap,n*(R/period),log2(max(1.,foot*128./period))).xyz;
 }
 // Prevailing westerlies with slow meanders. Ice trails and anvils follow it.
@@ -117,6 +120,8 @@ vec3 windAt(vec3 n){
 // grants. The noise is centered on its measured mean and the threshold on its spread,
 // so the fraction of sky they fill equals the map. Positive inside a cloud.
 float shallow(vec3 home,vec4 c,float texel,out float lobe){
+  // Slow bends carry every scale along and hide the period of the volume.
+  home+=((noiseAt(home+.11,410.,texel)-.5)*70.+(noiseAt(home+.67,97.,texel)-.5)*17.)/R;
   vec3 broad=noiseAt(home+.37,31.,texel),mid=noiseAt(home,14.3,texel),fine=noiseAt(home+.21,5.3,texel);
   // Rolls along the wind: noise averaged down the stream keeps only its cross-wind part.
   vec3 wind=windAt(home);float roll=0.,ripple=0.;
@@ -244,6 +249,7 @@ void main(){
     float body=core(c)*(1.-smoothstep(.9,4.,texel));
     if(body>.05)top=max(top,BASE+body);
     vec3 tear=(noiseAt(home,7.3,texel)-vec3(.703,.71,.5))*.42;
+    vec3 torn=(noiseAt(home+.53,3.7,texel)-vec3(.703,.71,.5))*vec3(1.,1.,1.5);
     float size=.58;
     for(int o=-1;o<3;o++){
       // A size class appears once its clouds span about two texels.
@@ -255,7 +261,7 @@ void main(){
           if(!resident(id,size,uint(31+o),q))continue;
           vec3 r=rnd3(id,uint(47+o));
           float radius=size*(.30+.46*r.x*r.x)*sqrt(shown);
-          vec3 d=(home-q)*R+tear*min(1.,size*.42);
+          vec3 d=(home-q)*R+tear*min(1.,size*.42)+torn*min(1.6,size*1.25)*(1.-smoothstep(.3,1.5,body));
           // Each parcel is stretched its own way.
           vec3 lean=normalize(r-.5);d+=lean*dot(d,lean)*(.7*r.y-.25);
           float u=dot(d,d)/(radius*radius);
@@ -267,6 +273,8 @@ void main(){
             // A small parcel cannot stand alone on a steep flank.
             if(o<0)continue;
             rise=min(deep*(.84+.16*r.z)+radius*(.5+1.0*r.z),k.g*1.12-BASE);
+            // Heads grow out of the cloud beneath them, never out of clear air.
+            rise=min(rise,body+radius*1.5);
           }else{
             float e,moist=shallow(q,k,max(texel,size*.2),e)-float(o)*.5+.35;
             if(r.y<k.a*1.2)continue; // Sheets have no heads.

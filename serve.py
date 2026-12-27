@@ -25,7 +25,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_error(404)
 
     def end_headers(self):
-        if self.path.startswith(("/assets/", "/photos/", "/thumbs/", "/weather/")):
+        if self.path.startswith(("/assets/", "/photos/", "/thumbs/", "/controls/")):
             self.send_header("Cache-Control", "private, max-age=3600")
         else:
             self.send_header("Cache-Control", "no-cache")

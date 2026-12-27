@@ -107,7 +107,7 @@ def compile_image(file):
         cov = 0.32 + weight * (cov - 0.32)
         cov = 0.35 + smooth(y, 0.39, 0.48) * (cov - 0.35)
         cov = 0.26 + (1 - smooth(y, 0.68, 0.77)) * (cov - 0.26)
-    # R local fractional coverage, G neighborhood, B cell development potential.
+    # R local fractional coverage, G neighborhood (cirrus for Falcón), B cell development potential.
     cov = np.float32(np.clip(cov, 0, 1))
     neighborhood = blur(cov, 4.8)
     regional = cv2.resize(
@@ -123,6 +123,8 @@ def compile_image(file):
         cells = np.clip(cores * 1.47 + regional * 0.34, 0, 1)
         neighborhood = np.maximum(neighborhood, cores * 0.76)
         cov = np.maximum(cov, cores * 0.68)
+    if frame == 394498:
+        neighborhood = smooth(blur(red, 3), 0.30, 0.72) * smooth(x, 0.74, 0.88)
     field = np.stack([cov, neighborhood, cells], axis=-1)
     Image.fromarray(np.uint8(field * 255)).save(f"data/weather/{frame}.png")
 

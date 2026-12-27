@@ -96,6 +96,14 @@
   "towers": 1
  },
  {
+  "name": "487315",
+  "lat": -29.2,
+  "lon": 36.6,
+  "size": 2600,
+  "heading": 0,
+  "towers": 1
+ },
+ {
   "name": "descent",
   "lat": -9.4,
   "lon": -151.6,
@@ -107,7 +115,7 @@
   "name": "approach",
   "lat": -9.223952,
   "lon": -151.083122,
-  "size": 400,
+  "size": 580,
   "heading": -109.08364,
   "towers": 0
  }
