@@ -38,6 +38,12 @@ function align(camera, from, to) {
     rad
 }
 
+export function lookAt(lat, lon, height, tilt, bearing, lens) {
+  const camera = [lat, lon, height, tilt, bearing, 0, lens]
+  align(camera, point(camera, 0, 0), unit(lat, lon))
+  return camera
+}
+
 export class Camera {
   constructor(scene) {
     this.scene = scene
@@ -52,10 +58,11 @@ export class Camera {
     // Interpolate between an orbit camera and a 420 km optical zoom.
     const a = this.at[2]
     const b = this.base[2]
-    const factor = this.scene.id
+    const closeView = this.scene.id || this.scene.city
+    const factor = closeView
       ? clamp(Math.log(a / b) / Math.log(18900 / b), 0, 1)
       : clamp(Math.log(a / 420) / Math.log(45), 0, 1)
-    const near = this.scene.id
+    const near = closeView
       ? lens * Math.exp(clamp(-this.zoom, 0, this.wide))
       : 0.72 * Math.max(1, aspect / 1.5)
     const optical = Math.max(0, this.zoom - Math.log(b / Math.min(b, 420)))
@@ -102,7 +109,10 @@ export class Camera {
     // Keep the globe in frame as its angular radius shrinks. Retain the
     // user's bearing and roll at the outer zoom limit.
     const horizon = Math.asin(R / (R + this.at[2])) / rad
-    this.at[3] = Math.min(this.at[3], (horizon + 6) * clamp((this.zoom - min) / 1.5, 0, 1))
+    if (this.zoom < oldZoom) {
+      const fade = clamp((this.zoom - min) / Math.min(1.5, oldZoom - min), 0, 1)
+      this.at[3] = Math.min(this.at[3], horizon + 6) * fade
+    }
     align(this.at, this.cursor(x, y), focus)
   }
   orbit(dx, dy) {
@@ -111,7 +121,8 @@ export class Camera {
     const x = innerWidth / 2,
       y = innerHeight / 2
     const center = this.cursor(x, y)
-    this.at[3] = clamp(this.at[3] + (dy * 70) / innerHeight, 0, Math.asin(R / (R + this.at[2])) / rad)
+    const horizon = Math.asin(R / (R + this.at[2])) / rad
+    this.at[3] = clamp(this.at[3] + (dy * 70) / innerHeight, 0, Math.max(horizon, this.at[3]))
     this.at[4] = wrap(this.at[4] - (dx * 130) / innerWidth)
     align(this.at, this.cursor(x, y), center)
   }

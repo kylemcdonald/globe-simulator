@@ -1,6 +1,7 @@
 import { scenes, clamp } from './scenes.js'
 import { createRenderer } from './renderer.js'
 import { Camera } from './camera.js'
+import { places } from './places.js'
 import { icon } from './icons.js'
 
 const $ = (id) => document.getElementById(id)
@@ -12,6 +13,13 @@ const start = Math.max(
   0,
   scenes.findIndex((s) => s.id === Number(link.get('frame'))),
 )
+const initialCity = !link.has('frame') && places.find((place) => place.city === link.get('city'))
+for (const place of places) $('places').add(new Option(place.title, place.city))
+$('places').onchange = () => {
+  const place = places.find((item) => item.city === $('places').value)
+  editor(false)
+  select(0, false, place)
+}
 const pad = (n) => String(n).padStart(2, '0')
 const date = new Intl.DateTimeFormat('en-US', {
   month: 'short',
@@ -41,7 +49,8 @@ let opts = {}
 const touch = new Map()
 const initialPlay =
   link.get('demo') === '1' ||
-  (!link.has('frame') &&
+  (!initialCity &&
+    !link.has('frame') &&
     link.get('demo') !== '0' &&
     !matchMedia('(prefers-reduced-motion: reduce)').matches)
 const controls = [
@@ -101,15 +110,17 @@ function updateControls() {
 }
 function updateCaption() {
   const isWhole = !index
-  $('number').textContent = pad(index) + ' / 13'
-  $('code').textContent = isWhole ? 'Overview' : 'ISS072-E-' + scene.id
+  $('places').value = scene.city || ''
+  $('number').textContent = scene.city ? 'Explore' : pad(index) + ' / 13'
+  $('code').textContent = scene.city ? 'City view' : isWhole ? 'Overview' : 'ISS072-E-' + scene.id
   document.querySelector('h1').textContent = scene.title
   for (const id of ['date', 'lens', 'compare']) $(id).hidden = isWhole
-  $('drag').hidden = $('scroll').hidden = !isWhole
+  $('drag').hidden = $('scroll').hidden = !isWhole || !!scene.city
+  $('lens').hidden = isWhole && !scene.city
   $('date').querySelector('span').textContent = date.format(new Date(scene.utc))
   $('lens').querySelector('span').textContent = scene.lens + ' mm'
   for (const [i, el] of buttons.entries()) {
-    if (index === i) el.setAttribute('aria-current', 'true')
+    if (!scene.city && index === i) el.setAttribute('aria-current', 'true')
     else el.removeAttribute('aria-current')
   }
   const b = buttons[index]
@@ -168,7 +179,7 @@ function draw(output = false) {
       '%)'
   } else canvas.style.clipPath = ''
   const zoomed = Math.abs(camera.zoom) > 0.0001
-  if (index)
+  if (index || scene.city)
     $('lens').querySelector('span').textContent =
       (zoomed ? Math.round((36 * Math.max(1, w / h / scene.aspect)) / view.sensor) : scene.lens) + ' mm'
   const explore = !playing && (camera.zoom !== 0 || camera.at.some((v, i) => v !== camera.base[i]))
@@ -235,13 +246,13 @@ function pauseForInput() {
   elapsed = 0
   strip.style.setProperty('--progress', 0)
 }
-async function select(i, auto = false) {
+async function select(i, auto = false, place) {
   if (!engine) return
   if (!auto) pauseForInput()
   const token = ++sequence
   const compare = !$('comparison').hidden
   const next = (i + scenes.length) % scenes.length
-  const s = scenes[next]
+  const s = place || scenes[next]
   elapsed = 0
   try {
     await engine.prepare(s, engine.regionAt(s, s.camera))
@@ -250,7 +261,7 @@ async function select(i, auto = false) {
     scene = s
     camera = new Camera(scene)
     loadingRegion = scene.region || ''
-    opts = {}
+    opts = scene.city ? { clouds: scene.clouds } : {}
     setCompare(compare)
     updateCaption()
     draw()
@@ -364,7 +375,7 @@ $('info').onclick = () => {
 $('dismiss').onclick = () => $('about').close()
 $('show').onclick = () => clean(false)
 $('restore').onclick = () => {
-  opts = {}
+  opts = scene.city ? { clouds: scene.clouds } : {}
   reset()
 }
 $('save').onclick = () => {
@@ -389,7 +400,14 @@ document.onfullscreenchange = () => {
   )
 }
 document.addEventListener('keydown', (e) => {
-  if (e.metaKey || e.ctrlKey || e.altKey || $('about').open) return
+  if (
+    e.metaKey ||
+    e.ctrlKey ||
+    e.altKey ||
+    $('about').open ||
+    (e.target.tagName === 'SELECT' && e.key !== 'Escape')
+  )
+    return
   if (e.key === 'Escape') {
     editor(false)
     clean(false)
@@ -442,7 +460,7 @@ function fail(error) {
 }
 try {
   engine = await createRenderer(canvas, () => $('loader').querySelector('progress').value++)
-  await select(start, true)
+  await select(start, true, initialPlay ? null : initialCity)
   if ($('loader').querySelector('progress').hidden)
     throw Error($('loader').querySelector('span').textContent)
   setPlaying(initialPlay)

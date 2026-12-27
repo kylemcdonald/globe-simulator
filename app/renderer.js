@@ -124,7 +124,9 @@ export async function createRenderer(canvas, progress = () => {}) {
     )
   }
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
-  const regions = get('assets/regions.json').then((r) => r.json())
+  const regions = Promise.all(
+    ['regions', 'cities'].map((name) => get('assets/' + name + '.json').then((r) => r.json())),
+  )
   asset('landMap', upload('assets/earth.jpg', false, true))
   asset('oceans', upload('assets/water.png', true, true))
   asset('deck', upload('assets/clouds.jpg', true, true))
@@ -141,7 +143,8 @@ export async function createRenderer(canvas, progress = () => {}) {
     loc[name] = gl.getUniformLocation(program, name)
   }
   slots.forEach((name, i) => gl.uniform1i(loc[name], i))
-  const bounds = await regions
+  const [frames, cities] = await regions
+  const bounds = { ...frames, ...cities }
   await Promise.all(ready)
   const error = gl.getError()
   if (error) throw Error('Texture initialization failed (' + error + ')')
@@ -168,24 +171,26 @@ export async function createRenderer(canvas, progress = () => {}) {
     const p = footprint(cam)
     const lon = (p.lon * 180) / Math.PI,
       lat = (p.lat * 180) / Math.PI
-    const contains = (key) => {
-      if (!key) return false
+    const within = (key, margin = 0) => {
+      if (!bounds[key]) return false
       const [w, b, e, n] = bounds[key]
       // Keep the map loaded until it has faded completely at the edges.
       return (
-        lon >= w - (e - w) * 0.6 &&
-        lon <= e + (e - w) * 0.6 &&
-        lat >= b - (n - b) * 0.6 &&
-        lat <= n + (n - b) * 0.6
+        lon >= w - (e - w) * margin &&
+        lon <= e + (e - w) * margin &&
+        lat >= b - (n - b) * margin &&
+        lat <= n + (n - b) * margin
       )
     }
-    return contains(s.region) ? s.region : Object.keys(bounds).find(contains)
+    if (within(s.region)) return s.region
+    const keys = Object.keys(bounds)
+    return keys.find((key) => within(key)) || keys.find((key) => within(key, 0.6))
   }
   // Keep a single in-flight request, plus the two images involved in the
   // current dissolve. The previous image retains its own world coordinates.
   let request, loaded, previous
   function stream(cam, sensor, refresh) {
-    const area = cam && coverage(cam, sensor, lowMemory ? 4 : 6)
+    const area = cam && coverage(cam, sensor, lowMemory ? 4 : 6, canvas.width / canvas.height)
     if (request && request.key !== area?.key) {
       clearTimeout(request.timer)
       request.controller.abort()

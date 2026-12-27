@@ -20,11 +20,16 @@ def interactions(page):
     page.keyboard.press("0")
     page.wait_for_timeout(220)
     before = page.locator("canvas").screenshot()
+    size = "() => {const c=document.querySelector('canvas');return [c.width,c.height]}"
+    initial = page.evaluate(size)
     page.mouse.move(470, 300)
     page.mouse.down()
     page.mouse.move(690, 310, steps=5)
+    page.evaluate("()=>new Promise(resolve=>requestAnimationFrame(()=>resolve()))")
+    assert page.evaluate(size) == initial
     page.mouse.up()
     page.wait_for_timeout(280)
+    assert page.evaluate(size) == initial
     assert before != page.locator("canvas").screenshot()
     page.click("#in")
     page.wait_for_timeout(250)
@@ -103,12 +108,13 @@ def measure(page):
                 rgb(path)
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
+def browser_options(p):
     p.add_argument("url", help="URL of the running simulator")
     p.add_argument("--browser", help="Optional path to the Chromium executable")
     p.add_argument("--vulkan", action="store_true")
-    args = p.parse_args()
+
+
+def launch(pw, args):
     flags = ["--enable-unsafe-swiftshader"]
     if args.vulkan:
         flags += [
@@ -118,9 +124,20 @@ def main():
             "--disable-vulkan-surface",
             "--disable-features=UseSkiaRenderer",
         ]
+    browser = pw.chromium.launch(executable_path=args.browser, args=flags)
+    page = browser.new_page(viewport={"width": 1200, "height": 800})
+    if args.vulkan:
+        # Wait for Chromium's GPU process to finish switching backends.
+        page.wait_for_timeout(500)
+    return browser, page
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    browser_options(p)
+    args = p.parse_args()
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=args.browser, args=flags)
-        page = browser.new_page(viewport={"width": 1200, "height": 800})
+        browser, page = launch(pw, args)
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(args.url)

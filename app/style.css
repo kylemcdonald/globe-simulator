@@ -841,6 +841,18 @@ body.comparing #camera,
 .diff .label {
   display: none;
 }
+#places {
+  width: 100%;
+  color: #e8f1f8;
+  border: 1px solid #ffffff34;
+  border-radius: 8px;
+  background: #212a35;
+  font: inherit;
+  font-size: 13px;
+  padding: 8px;
+  cursor: pointer;
+  margin: -6px 0 3px;
+}
 #position {
   color: var(--faint);
   font: 12px var(--mono);

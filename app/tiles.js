@@ -2,9 +2,11 @@ import { pose, R, clamp } from './scenes.js'
 
 // Only free exploration needs a network layer. Both products use the same
 // Web Mercator tile grid. The default demo uses only the local data.
-export function footprint(cam) {
+export function footprint(cam, x = 0, y = 0) {
   const { axes, eye } = pose(cam),
-    dir = axes.slice(6)
+    vector = axes.slice(6).map((v, i) => v + x * axes[i] + y * axes[i + 3])
+  const len = Math.hypot(...vector)
+  const dir = vector.map((v) => v / len)
   const t = -eye.reduce((a, c, i) => a + c * dir[i], 0)
   const discriminant = t * t - cam[2] * (2 * R + cam[2])
   const range = t - Math.sqrt(Math.max(0, discriminant))
@@ -15,18 +17,35 @@ export function footprint(cam) {
 // Choose a footprint in physical units. Round outward to whole tiles and
 // keep the center stable across small pans. The parent water mask covers
 // four image tiles at the highest zoom.
-export function coverage(cam, sensor, size = 6) {
+export function coverage(cam, sensor, budget = 6, aspect = 1.6) {
   const { lat, lon, range } = footprint(cam)
   const span = range * sensor
   if (Math.abs(lat) > 1.46 || range <= 0 || cam[2] > 3800 || span > 2600) return
   const perimeter = 2 * Math.PI * R * Math.cos(lat)
-  const zoom = clamp(Math.floor(Math.log2((1.08 * size * perimeter) / span)), 5, 14)
+  // Long lenses and oblique views can expose the corners of a fixed
+  // tile square. Measure the view in the map projection, unwrapping the
+  // antimeridian relative to the optical axis.
+  let radius = span / (2 * perimeter)
+  const vertical = sensor / aspect
+  const mercator = (a) => Math.asinh(Math.tan(a)) / (2 * Math.PI)
+  for (const i of [-0.5, 0.5])
+    for (const j of [-0.5, 0.5]) {
+      const p = footprint(cam, i * sensor, j * vertical)
+      const dx = (p.lon - lon) / (2 * Math.PI)
+      const dy = mercator(p.lat) - mercator(lat)
+      radius = Math.max(radius, Math.abs(dx - Math.round(dx)), Math.abs(dy))
+    }
+  // At the horizon, retain fine detail at the target. Distant terrain
+  // there already covers many kilometers per pixel.
+  radius = Math.min(radius, span / perimeter)
+  const zoom = clamp(Math.floor(Math.log2((budget + 0.55) / (2 * radius))), 5, 14)
   const tiles = 2 ** zoom
   const u = tiles * (lon / (2 * Math.PI) + 0.5)
-  const v = tiles * (0.5 - Math.asinh(Math.tan(lat)) / (2 * Math.PI))
-  const x = Math.round(u) - size / 2,
-    y = clamp(Math.round(v) - size / 2, 0, tiles - size)
-  return { x, y, tiles, zoom, size, key: [x, y, zoom].join('/') }
+  const v = tiles * (0.5 - mercator(lat))
+  const size = clamp(Math.ceil(2 * radius * tiles + 1.45), 4, budget + 2)
+  const x = Math.round(u - size / 2),
+    y = clamp(Math.round(v - size / 2), 0, tiles - size)
+  return { x, y, tiles, zoom, size, key: [x, y, zoom, size].join('/') }
 }
 
 export async function mosaic({ x, y, tiles, zoom, size }, signal) {
@@ -39,7 +58,16 @@ export async function mosaic({ x, y, tiles, zoom, size }, signal) {
   const rgb = surface(),
     water = surface()
   const read = async (url) => {
-    const r = await fetch(url, { signal, referrerPolicy: 'no-referrer', credentials: 'omit' })
+    const load = () => fetch(url, { signal, referrerPolicy: 'no-referrer', credentials: 'omit' })
+    let r
+    try {
+      r = await load()
+    } catch (error) {
+      if (signal.aborted) throw error
+      // One transient network reset would otherwise discard an entire view.
+      await new Promise((resolve) => setTimeout(resolve, 360))
+      r = await load()
+    }
     if (!r.ok) throw Error('Tile unavailable')
     return createImageBitmap(await r.blob())
   }
