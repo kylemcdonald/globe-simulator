@@ -119,7 +119,14 @@ vec3 windAt(vec3 n){
 // Shallow convection. Several scales compete for the moisture that the cover map
 // grants. The noise is centered on its measured mean and the threshold on its spread,
 // so the fraction of sky they fill equals the map. Positive inside a cloud.
-float shallow(vec3 home,vec4 c,float texel,out float lobe){
+// Texels average away the finest scales. \`blur\` is the spread they had, so every level
+// knows how much cloud it cannot draw, and all levels agree on the amount.
+vec3 kept(float period,float texel){
+  // Share of the variance of each channel that survives in the mip chain.
+  float m=log2(max(1.,texel*128./period));
+  return 1.-smoothstep(vec3(1.9,.6,1.6),vec3(6.1,5.1,6.6),vec3(m));
+}
+float shallow(vec3 home,vec4 c,float texel,out float blur){
   // Slow bends carry every scale along and hide the period of the volume.
   home+=((noiseAt(home+.11,410.,texel)-.5)*70.+(noiseAt(home+.67,97.,texel)-.5)*17.)/R;
   vec3 broad=noiseAt(home+.37,31.,texel),mid=noiseAt(home,14.3,texel),fine=noiseAt(home+.21,5.3,texel);
@@ -130,11 +137,17 @@ float shallow(vec3 home,vec4 c,float texel,out float lobe){
     ripple+=noiseAt(home+wind*(float(i)*1.5/R),9.1,texel).z*.2-.1;
   }
   float grain=mix(1.,.55,smoothstep(.45,.95,c.r)*(1.-c.a));
-  lobe=mid.x;
-  float energy=(broad.z-.5)*mix(3.4,2.4,c.a)+roll*6.+ripple*mix(3.,6.,c.a)
-    +grain*((mid.y-.71)*4.6+(fine.x-.703)*3.4+(fine.y-.71)*5.6+(fine.z-.5)*3.2);
+  float wide=mix(3.4,2.4,c.a),wave=mix(1.4,4.5,c.a);
+  float energy=(broad.z-.5)*wide+roll*4.5+ripple*wave
+    +grain*((mid.x-.703)*2.6+(mid.y-.71)*4.6+(fine.x-.703)*4.2+(fine.y-.71)*4.4+(fine.z-.5)*1.4);
+  vec3 a=1.-kept(31.,texel),b=1.-kept(14.3,texel),d=1.-kept(5.3,texel);
+  float lost=.0064*sq(wide)*a.z+.0021*20.*(1.-kept(26.,texel).z)+.0021*sq(wave)*(1.-kept(9.1,texel).z)
+    +sq(grain)*(.0151*6.8*b.x+.0143*21.2*b.y+.0151*17.6*d.x+.0143*19.4*d.y+.0064*2.*d.z);
+  blur=sqrt(lost);
   return energy-.68*mix(.75,1.,grain)*log((1.-min(c.r,.985))/max(c.r,.002));
 }
+// Mean cover of a texel, from the energy it resolves and the spread it does not.
+float share(float energy,float blur){return 1./(1.+exp(-clamp((energy-.22)/(.59*blur+.05),-30.,30.)));}
 `
 
 // Weather at the scale of one level: the painted controls, plus what they leave open.
@@ -152,8 +165,8 @@ out vec4 frag;
 vec4 control(vec3 n,float foot,out float extra){
   vec2 uv=vec2(atan(n.x,n.z)*(.5/PI)+.5,.5-atan(n.y,length(n.xz))/PI);
   float thin=max(.03,length(n.xz));
-  float lod=log2(max(1.,foot*8192./(2.*PI*R)/thin));
-  vec4 c=vec4(textureLod(coverMap,uv,lod).r,textureLod(kindMap,uv,max(0.,lod-1.)).grb);
+  float lod=log2(max(1.,foot*float(textureSize(coverMap,0).x)/(2.*PI*R)/thin));
+  vec4 c=vec4(textureLod(coverMap,uv,lod).r,textureLod(kindMap,uv,lod).grb);
   extra=1.;
   if(guidance>0.)for(int i=0;i<patchCount;i++){
     vec3 q=n*patchFrame[i];
@@ -237,63 +250,45 @@ void main(){
   if(max(near(m,lod).r,c.r)>.004){
     float turn=drift/R;mat3 spin=mat3(cos(turn),0.,sin(turn),0.,1.,0.,-sin(turn),0.,cos(turn));
     vec3 home=spin*n;
-    float lobe,d=shallow(home,c,texel,lobe);
-    if(d>0.){
-      float room=max(.35,min(c.g,mix(4.5,12.,smoothstep(.25,.9,texel)))-BASE);
-      float deck=max(c.a,smoothstep(.55,.95,c.r)*.7);
-      // Up close, separate domes replace this continuous surface.
-      top=BASE+smoothstep(.06,.4,texel)*room*(.04+pow(min(1.,d/mix(2.6,5.5,deck)),.8)*1.15)*(.75+.35*lobe)*mix(1.,.5,c.a);
+    float blur,d=shallow(home,c,texel,blur);
+    float body=core(c);
+    vec3 lumps=noiseAt(home+.21,5.3,texel),knobs=noiseAt(home+.43,2.1,texel);
+    // Thin edges are nearly clear, so the drawn outline lies a little farther out.
+    float solid=d+blur*.8+.28;
+    if(solid>0.){
+      // Domes stand on the common base. The wider a cloud, the taller it grows.
+      float room=max(.3,min(c.g,mix(4.2,12.,smoothstep(.4,1.5,texel)))-BASE);
+      float dome=.40*sqrt(solid)+.34*solid;
+      top=BASE+room*(1.-exp(-dome*mix(1.,.62,c.a)/room))*(.72+.30*lumps.x+.12*knobs.x);
     }
-    // Rising heads of four sizes. In shallow cloud they stand on the common base,
-    // as wide as they are tall. In deep cloud they crowd the flanks of the core.
-    float body=core(c)*(1.-smoothstep(.9,4.,texel));
-    if(body>.05)top=max(top,BASE+body);
+    if(body>.05)top=max(top,BASE+body*(1.-smoothstep(4.,9.,texel)));
+    // Deep cloud crowds with rising heads that grow out of the core.
     vec3 tear=(noiseAt(home,7.3,texel)-vec3(.703,.71,.5))*.42;
-    vec3 torn=(noiseAt(home+.53,3.7,texel)-vec3(.703,.71,.5))*vec3(1.,1.,1.5);
-    float size=.58;
-    for(int o=-1;o<3;o++){
+    float size=1.28;
+    if(body>.4)for(int o=0;o<3;o++){
       // A size class appears once its clouds span about two texels.
-      float shown=smoothstep(.30,.75,size*.46/texel)*(1.-smoothstep(.25,.9,texel));
+      float shown=smoothstep(.30,.75,size*.46/texel);
       if(shown>0.){
         vec3 p=home*R/size;ivec3 base=ivec3(floor(p));
         for(int z=-1;z<=1;z++)for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
           ivec3 id=base+ivec3(x,y,z);vec3 q;
           if(!resident(id,size,uint(31+o),q))continue;
           vec3 r=rnd3(id,uint(47+o));
-          float radius=size*(.30+.46*r.x*r.x)*sqrt(shown);
-          vec3 d=(home-q)*R+tear*min(1.,size*.42)+torn*min(1.6,size*1.25)*(1.-smoothstep(.3,1.5,body));
-          // Each parcel is stretched its own way.
-          vec3 lean=normalize(r-.5);d+=lean*dot(d,lean)*(.7*r.y-.25);
+          float radius=size*(.34+.44*r.x)*sqrt(shown);
+          vec3 d=(home-q)*R+tear*min(1.,size*.42);
           float u=dot(d,d)/(radius*radius);
           if(u>=1.)continue;
           // World to local: the matrix is orthogonal.
           vec4 k=near(project((q*spin)*world),max(0.,log2(size*.35/(texel*2.))));
-          float deep=core(k),rise;
-          if(deep>.4&&r.y<.85){
-            // A small parcel cannot stand alone on a steep flank.
-            if(o<0)continue;
-            rise=min(deep*(.84+.16*r.z)+radius*(.5+1.0*r.z),k.g*1.12-BASE);
-            // Heads grow out of the cloud beneath them, never out of clear air.
-            rise=min(rise,body+radius*1.5);
-          }else{
-            float e,moist=shallow(q,k,max(texel,size*.2),e)-float(o)*.5+.35;
-            if(r.y<k.a*1.2)continue; // Sheets have no heads.
-            if(o>1||moist<0.)continue;
-            rise=min(max(.4,k.g-BASE)*1.15,radius*(.95+.8*r.z)+.2)*(.45+.55*smoothstep(0.,1.3,moist));
-          }
-          top=max(top,BASE+rise*(.4+.6*shown)*pow(1.-u,.5));
+          float deep=core(k);
+          if(deep<.4)continue;
+          float rise=min(deep*(.86+.16*r.z)+radius*(.3+1.1*r.z),k.g*1.12-BASE);
+          // Heads grow out of the cloud beneath them, never out of clear air.
+          rise=min(rise,body+radius*1.3);
+          top=max(top,BASE+mix(body,rise,sqrt(1.-u)*shown));
         }
       }
       size*=2.2;
-    }
-    // Stratiform cloud: broad shallow cells that merge into a deck.
-    float sheet=max(c.a,smoothstep(.80,.97,c.r)*.8)*(1.-smoothstep(1.2,4.,texel));
-    if(sheet>.02){
-      vec3 a=noiseAt(home,41.,texel),b=noiseAt(home+.27,11.,texel);
-      vec3 e=noiseAt(home+.21,5.3,texel);
-      float d=c.r+(a.x-.703)*.6+(b.x-.703)*.6+(e.y-.71)*.7-.36-.30*(1.-sheet);
-      float body=smoothstep(0.,.42,d)*smoothstep(.02,.3,sheet);
-      if(body>.01)top=max(top,BASE+.04+body*(.42+.40*b.x+.7*(a.x-.4))*min(1.6,.55+.22*c.g));
     }
     frag.x=top;
   }
@@ -347,7 +342,8 @@ void main(){
   vec4 c=texelFetch(rawMap,p,0),w=levels[int(layer)];
   float s=stretch(w.xy+(gl_FragCoord.xy/vec2(m+1)-.5)*w.z);
   vec2 g=s*vec2(at(2,0)+at(1,0)-at(-1,0)-at(-2,0),at(0,2)+at(0,1)-at(0,-1)-at(0,-2))/(6.*w.w);
-  frag=vec4(c.x-MIDDLE,1./sqrt(1.+dot(g,g)),c.y-MIDDLE,c.z);
+  // Steep walls still count as solid, or they would dissolve into shreds.
+  frag=vec4(c.x-MIDDLE,max(.34,1./sqrt(1.+dot(g,g))),c.y-MIDDLE,c.z);
 }`
 
 // Thin cloud: optical depth of the ice, and of low cloud too small to draw at this
@@ -401,17 +397,12 @@ void main(){
     ice+=1.25*smoothstep(.10,.9,c.b+(a.z-.5)*1.4+(b.z-.5)*1.1)*(.12+.75*b.x*b.x);
     ice*=smoothstep(0.,.12,c.b+.04);
   }
-  // Share of the clouds that the height map of this level leaves out. While it still
-  // resolves them, only a torn fringe remains, and it hugs the clouds it came from.
-  float missing=smoothstep(.8,5.,w.w/s),low=0.;
-  if(c.r>.003){
-    float lobe,d=shallow(home,c,texel,lobe);
-    vec3 a=noiseAt(home,17.,texel),b=noiseAt(home+.21,5.9,texel);
-    low=c.r*missing*clamp(1.+(a.y-.71)*4.5+(b.z-.5)*4.5,.1,1.7);
-    low=max(low,mix(.30,.45,c.a)*smoothstep(-.5,.35,d)*smoothstep(.08,.5,texel)*(1.-missing));
-  }
-  float relief=(c.r*(.6+.4*min(1.,c.g*.2)))*(.2+.8*missing);
-  frag=vec4(ice,low,relief,1.);
+  // Mean cover of the texel. It equals the clouds that a finer level would draw there.
+  float low=0.;
+  if(c.r>.003){float blur,d=shallow(home,c,texel,blur);low=share(d,blur);}
+  float deep=max(0.,c.g-BASE)*smoothstep(2.6,5.5,c.g)*smoothstep(.22,.92,c.r)*.86;
+  float height=max(deep,min(c.g-BASE,3.5)*(.25+.75*low));
+  frag=vec4(ice,low,height,1.);
 }`
 
 // Lowest sunlit altitude above each point. Every pass doubles the distance searched.

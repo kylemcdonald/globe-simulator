@@ -104,15 +104,18 @@ def world():
     height = 1.7 + 2.6 * thick * storm + 8.5 * tropics * thick * smooth(broad, 0.2, 0.55)
     height += 1.1 * smooth(rough, 0.12, 0.3)
     sheet = calm * smooth(local, 0.12, 0.6) * (1 - 0.7 * tropics) + 0.35 * storm
-    wide = cv2.resize(np.dstack([ice, height / 16, sheet]), (w, h), interpolation=cv2.INTER_LINEAR)
-    cover = np.clip(full, 0, 1) ** 0.85 * (1 - 0.5 * wide[..., 0])
+    wide = cv2.resize(ice, (w, h), interpolation=cv2.INTER_LINEAR)
+    cover = np.clip(full, 0, 1) ** 0.85 * (1 - 0.5 * wide)
     OUT.mkdir(exist_ok=True)
+    # Keep only amounts over tens of kilometers. The clouds themselves, and every shape
+    # smaller than that, come from the generator, from orbit as well as up close.
+    cover = cv2.resize(wrapped(cover, 2.4), (w // 2, h // 2), interpolation=cv2.INTER_AREA)
     path = OUT / "cover.jpg"
-    Image.fromarray(np.uint8(np.clip(cover, 0, 1) * 255 + 0.5)).save(path, quality=84)
+    Image.fromarray(np.uint8(np.clip(cover, 0, 1) * 255 + 0.5)).save(path, quality=90)
     kind = np.uint8(np.clip(np.dstack([ice, height / 16, sheet]), 0, 1) * 255 + 0.5)
     Image.fromarray(kind).save(OUT / "kind.webp", quality=88, method=6)
     print(path, path.stat().st_size, (OUT / "kind.webp").stat().st_size)
-    return np.dstack([cv2.resize(cover, (w // 2, h // 2), interpolation=cv2.INTER_AREA), height / 16, ice, sheet])
+    return np.dstack([cover, height / 16, ice, sheet])
 
 
 # Patch center, width in km, share of ice in the cloud the photograph shows, sheet share.
