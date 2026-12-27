@@ -52,17 +52,21 @@ def interactions(page):
 
 
 def descent(page):
-    """Fly, scrub and look around, then confirm that the photo views still draw."""
+    """Fly, scrub, leave the path and return to it, then confirm that the photo views still draw."""
     page.click("#strip button:last-child")
     page.wait_for_selector("#strip button:last-child[aria-current]", timeout=60000)
     height = page.locator("#height")
     page.wait_for_function("parseFloat(document.querySelector('#height').innerText) < 480")
-    page.mouse.move(600, 300)
-    page.mouse.wheel(0, 3000)
-    page.wait_for_function("document.querySelector('#height').innerText.trim() === '487 km'")
-    assert page.locator("#play").get_attribute("aria-label") == "Play descent"
-    for _ in range(24):
-        page.mouse.wheel(0, -3000)
+    km = "parseFloat(document.querySelector('#height').innerText)"
+    page.mouse.move(600, 500)
+    page.mouse.wheel(0, -600)
+    page.wait_for_function("document.querySelector('#play').ariaLabel === 'Play descent'")
+    here = page.evaluate(km)
+    page.mouse.wheel(0, -600)
+    page.wait_for_function(f"{km} < {here}")
+    page.click("#adjust")
+    page.locator("#moment").evaluate("e => {e.value = e.max; e.dispatchEvent(new Event('input'))}")
+    page.keyboard.press("Escape")
     page.wait_for_function("document.querySelector('#height').innerText.trim() === '8 m'")
     before = page.locator("canvas").screenshot()
     page.mouse.down()

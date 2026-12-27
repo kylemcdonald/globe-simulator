@@ -1,4 +1,4 @@
-import { unit, clamp, frame, toLocal, localView, R, descent, scenes } from './scenes.js'
+import { unit, clamp, rad, pose, frame, toLocal, localView, R, descent, scenes } from './scenes.js'
 import { flight } from './flight.js'
 import * as passes from './passes.js'
 import { coverage, mosaic, footprint } from './tiles.js'
@@ -157,7 +157,7 @@ void main(){
   vec2 m=ground(eye),s=vec2(-1.,0.);
   for(int l=0;l<LEVELS;l++){
     vec2 q=(m-levels[l].xy)/levels[l].z+.5;
-    if(max(abs(q.x-.5),abs(q.y-.5))<.49||l==LEVELS-1){s=textureLod(shadeMap,vec3(q,float(l)),0.).xy;break;}
+    if(max(abs(q.x-.5),abs(q.y-.5))<.49||l==LEVELS-1){s=textureLod(shadeMap,vec3(q,layers[l]),0.).xy;break;}
   }
   float w=.12+.006*s.y;
   float up=dot(zenith(eye),sun);
@@ -195,6 +195,9 @@ void main(){
     shade: start(passes.shade),
     waves: start(passes.waves),
     image: start(frag, lit),
+    // Dissolves and the pointer cost time in every pixel, so they have their own programs.
+    fading: start('#define FADING\n' + frag, lit),
+    probe: start('#define FADING\n#define PROBE\n' + frag, lit),
   }
   for (const [name, program] of Object.entries(programs)) {
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
@@ -533,7 +536,7 @@ void main(){
   // Regional maps are loaded only as needed. Limit GPU residency on smaller devices.
   function cached(path) {
     if (!textures.has(path)) {
-      const record = { pending: upload(path).then((tex) => (record.tex = tex)) }
+      const record = { pending: upload(path).then((tex) => ((record.start = performance.now()), (record.tex = tex))) }
       textures.set(path, record)
     }
     const record = textures.get(path)
@@ -569,6 +572,10 @@ void main(){
   // Keep a single in-flight request, plus the two images involved in the
   // current dissolve. The previous image retains its own world coordinates.
   let request, loaded, previous
+  function forget() {
+    for (const image of [loaded, previous]) if (image) gl.deleteTexture(image.tex)
+    loaded = previous = undefined
+  }
   function stream(cam, sensor, refresh) {
     const area = cam && coverage(cam, sensor, lowMemory ? 4 : 6, canvas.width / canvas.height)
     if (request && request.key !== area?.key) {
@@ -577,6 +584,8 @@ void main(){
       request = undefined
     }
     if (!area || request || area.key === loaded?.key) return
+    // Let one dissolve finish before the next begins.
+    if (previous) return
     const controller = new AbortController()
     const timer = setTimeout(async () => {
       const timeout = setTimeout(() => controller.abort(), 20000)
@@ -614,7 +623,7 @@ void main(){
     target(1, [])
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     gl.viewport(0, 0, w, h)
-    const l = use('image')
+    const l = use(fades.some((k) => k < 1) ? 'fading' : 'image')
     gl.uniform3fv(l.eye, view.eye)
     gl.uniformMatrix3fv(l.axes, false, view.axes)
     gl.uniform2f(l.resolution, w, h)
@@ -648,22 +657,79 @@ void main(){
     // Match the reference frame. Taller windows see more sky and sea.
     const half = view.lens * Math.max(1, (16 / 9 / aspect) * 0.8)
     maps.tile = maps.localMap = maps.oldMap = undefined
-    draw(
+    // A camera that has left the path keeps the light and film of the moment it left.
+    const cam = opts.camera
+    let world = landing
+    if (cam) {
+      const p = footprint(cam)
+      const spot = unit((p.lat * 180) / Math.PI, (p.lon * 180) / Math.PI)
+      if (Math.acos(clamp(spot[0] * landing[3] + spot[1] * landing[4] + spot[2] * landing[5], -1, 1)) * R > 1500) {
+        world = settle(cam)
+        const s = [0, 1, 2].map((i) => landing[i] * view.sun[0] + landing[3 + i] * view.sun[1] + landing[6 + i] * view.sun[2])
+        view.sun = toLocal(world, s)
+      }
+      Object.assign(view, localView(cam, world), { height: cam[2] })
+    }
+    view.changing = draw(
       {
         ...view,
         id: 'approach', // The finer of its two patches goes on top.
-        world: landing,
+        world,
         haze: view.haze * (opts.haze ?? 1),
         lens: [half * aspect, half],
         shift: 0,
         roughness: 1,
         glint: 1,
-        bank: 1,
+        bank: world === landing ? 1 : 0,
         time: opts.time ?? t,
       },
       opts,
     )
     return view
+  }
+
+  // The pose of the flight as a globe camera, to continue from by hand.
+  const across = (aspect) => flight(0).lens * Math.max(1, (16 / 9 / aspect) * 0.8) * aspect * 2
+  function flightCamera(t) {
+    const { eye, axes, height } = flight(t)
+    const turn = (v) => [0, 1, 2].map((i) => landing[i] * v[0] + landing[3 + i] * v[1] + landing[6 + i] * v[2])
+    const n = turn([eye[0], eye[1] + R, eye[2]]).map((v) => v / (R + height))
+    const [right, , ahead] = [0, 3, 6].map((i) => turn(axes.slice(i, i + 3)))
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    const lat = Math.asin(n[1]) / rad,
+      lon = Math.atan2(n[0], n[2]) / rad
+    const down = -dot(ahead, n)
+    const bearing = Math.atan2(dot(ahead, unit(0, lon + 90)), dot(ahead, unit(lat + 90, lon))) / rad
+    const at = [lat, lon, height, Math.acos(clamp(down, -1, 1)) / rad, bearing, 0, 24.4]
+    const level = pose(at).axes
+    at[5] = Math.atan2(dot(right, level.slice(3, 6)), dot(right, level.slice(0, 3))) / rad
+    return at
+  }
+
+  // Distance to the cloud or ground along one ray, in km, or -1 for open sky.
+  const one = gl.createTexture()
+  gl.activeTexture(gl.TEXTURE0)
+  gl.bindTexture(gl.TEXTURE_2D, one)
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, 1, 1)
+  function probe(cam, { sensor, offset }, x, y) {
+    if (!state.sun || !maps.fieldMap) return -1
+    gl.bindVertexArray(empty)
+    bind()
+    target(1, [[{ target: gl.TEXTURE_2D, tex: one }]])
+    const l = use('probe')
+    const { eye, axes } = localView(cam, state.world)
+    gl.uniform3fv(l.eye, eye)
+    gl.uniformMatrix3fv(l.axes, false, axes)
+    gl.uniform2f(l.lens, sensor / 2, (sensor / 2) * (canvas.height / canvas.width))
+    gl.uniform1f(l.shift, 2 * offset)
+    gl.uniform3f(l.probe, x, y, 1)
+    triangle()
+    gl.uniform3f(l.probe, 0, 0, 0)
+    const out = new Float32Array(4)
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, out)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.bindVertexArray(null)
+    return out[0]
   }
 
   // Keep the origin of the maps near the point in view. It moves in long steps, so
@@ -672,7 +738,7 @@ void main(){
   function settle(cam) {
     const p = footprint(cam)
     const spot = unit((p.lat * 180) / Math.PI, (p.lon * 180) / Math.PI)
-    const limit = cam[2] > 3000 ? 700 : 1600
+    const limit = cam[2] > 3000 ? 1400 : cam[2] < 60 ? 600 : 2200
     if (!anchor || Math.acos(clamp(spot[0] * anchor.spot[0] + spot[1] * anchor.spot[1] + spot[2] * anchor.spot[2], -1, 1)) * R > limit)
       anchor = { spot, world: frame((p.lat * 180) / Math.PI, (p.lon * 180) / Math.PI) }
     return anchor.world
@@ -700,13 +766,17 @@ void main(){
     const sensor = opts.sensor ?? (36 / cam[6]) * Math.max(1, aspect / s.aspect)
     const world = settle(cam)
     const windowOf = (image) => (streamed && image ? [image.x, image.y, image.tiles, image.size] : [0, 0, 0, 0])
-    let detail = 0
+    let detail = 0,
+      arriving = false
     if (maps.tile) {
       const [west, south, east, north] = bounds[region]
       const center = footprint(cam)
       const dx = Math.abs(((center.lon * 180) / Math.PI - west) / (east - west) - 0.5)
       const dy = Math.abs(((center.lat * 180) / Math.PI - south) / (north - south) - 0.5)
-      detail = clamp((1.1 - Math.max(dx, dy)) / 0.6, 0, 1)
+      detail = clamp((1.1 - Math.max(dx, dy)) / 0.6, 0, 1) * clamp((4000 - cam[2]) / 1500, 0, 1)
+      const age = opts.live ? clamp((performance.now() - textures.get('assets/' + region + '.webp?v=2').start) / 600, 0, 1) : 1
+      detail *= age * age * (3 - 2 * age)
+      arriving = age < 1
     }
     // Far from a photograph's own camera, return to the neutral film of the globe.
     const [exposure, haze, roughness, glint] = s.film
@@ -735,10 +805,10 @@ void main(){
       },
       opts,
     )
-    return changing || fade < 1
+    return changing || fade < 1 || arriving
   }
   const debug = gl.getExtension('WEBGL_debug_renderer_info')
   const software =
     debug && /swiftshader|llvmpipe|software/i.test(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL))
-  return { gl, render, fly, prepare, regionAt, stream, software }
+  return { gl, render, fly, flightCamera, probe, across, prepare, regionAt, stream, forget, software }
 }

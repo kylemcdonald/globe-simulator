@@ -9,6 +9,8 @@ export function footprint(cam, x = 0, y = 0) {
   const dir = vector.map((v) => v / len)
   const t = -eye.reduce((a, c, i) => a + c * dir[i], 0)
   const discriminant = t * t - cam[2] * (2 * R + cam[2])
+  // A view of the sky refers to the ground below the camera.
+  if (t <= 0) return { lon: Math.atan2(eye[0], eye[2]), lat: Math.asin(eye[1] / Math.hypot(...eye)), range: cam[2] }
   const range = t - Math.sqrt(Math.max(0, discriminant))
   const p = eye.map((x, i) => x + dir[i] * range)
   return { lon: Math.atan2(p[0], p[2]), lat: Math.asin(p[1] / Math.hypot(...p)), range }

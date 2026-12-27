@@ -1,7 +1,7 @@
 import { scenes, descent, clamp } from './scenes.js'
 import { createRenderer } from './renderer.js'
 import { LENGTH } from './flight.js'
-import { Camera } from './camera.js'
+import { GrabCamera } from './grab.js'
 import { places } from './places.js'
 import { icon } from './icons.js'
 
@@ -42,8 +42,7 @@ const buttons = views.map((s, i) => {
 })
 let engine,
   scene = views[start],
-  index = start,
-  camera = new Camera(scene)
+  index = start
 let playing = false,
   elapsed = 0,
   lastTime = 0,
@@ -51,12 +50,10 @@ let playing = false,
   redraw = false,
   loadingRegion = ''
 let opts = {}
-// The flight uses elapsed as its position in time. Scrolling moves a goal along it.
-let goal = 0,
-  look = [0, 0],
+// The flight uses elapsed as its position in time. Grabbing the view leaves its path.
+let free = false,
   tour = true
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
-const touch = new Map()
 const initialPlay =
   link.get('demo') === '1' ||
   (!initialCity &&
@@ -95,9 +92,11 @@ for (const [key, name, min, max, step, value, unit] of controls) {
   $(key).oninput = () => {
     pauseForInput()
     const v = Number($(key).value)
-    if (key === 'moment') goal = elapsed = v * 1000
-    else if (key === 'tilt') camera.at[3] = v
-    else if (key === 'roll') camera.at[5] = v
+    if (key === 'moment') {
+      elapsed = v * 1000
+      free = false
+    } else if (key === 'tilt') camera.turn(3, v)
+    else if (key === 'roll') camera.turn(5, v)
     else opts[key] = v
     updateControls()
     requestDraw()
@@ -109,7 +108,7 @@ function updateControls() {
       key === 'moment' ? Math.min(elapsed / 1000, max) : key === 'tilt' ? camera.at[3] : key === 'roll' ? camera.at[5] : (opts[key] ?? base)
     const el = $(key)
     if (key === 'tilt')
-      el.max = Math.min(max, (Math.asin(6371 / (6371 + camera.at[2])) * 180) / Math.PI + 6)
+      el.max = camera.at[2] < 60 ? 150 : Math.min(max, (Math.asin(6371 / (6371 + camera.at[2])) * 180) / Math.PI + 6)
     el.value = v
     el.closest('.control').hidden = scene.flight
       ? !['moment', 'haze', 'exposure'].includes(key)
@@ -131,8 +130,6 @@ function updateCaption() {
   document.querySelector('h1').textContent = scene.title
   $('date').hidden = $('compare').hidden = !scene.id
   $('drag').hidden = $('scroll').hidden = !isWhole && !scene.flight
-  $('drag').querySelector('span').textContent = scene.flight ? 'Drag to look' : 'Drag to rotate'
-  $('scroll').querySelector('span').textContent = scene.flight ? 'Scroll to travel' : 'Scroll to zoom'
   document.querySelector('.expedition').textContent = scene.flight ? 'Simulated flight' : 'ISS Expedition 72'
   $('lens').hidden = isWhole
   if (scene.utc) $('date').querySelector('span').textContent = date.format(new Date(scene.utc))
@@ -168,6 +165,8 @@ function updateCaption() {
 }
 const degrees = (x, positive, negative) =>
   Math.abs(x).toFixed(2) + '° ' + (x < 0 ? negative : positive)
+const altitude = (km) =>
+  km < 1 ? Math.round(km * 1000) + ' m' : km < 20 ? km.toFixed(1) + ' km' : Math.round(km).toLocaleString('en-US') + ' km'
 function draw(output = false) {
   if (!engine) return
   const w = innerWidth,
@@ -190,12 +189,12 @@ function draw(output = false) {
   if (canvas.height !== height) canvas.height = height
   if (scene.flight) {
     canvas.style.clipPath = ''
-    const view = engine.fly(elapsed / 1000, { ...opts, look })
-    $('position').textContent = degrees(scene.camera[0], 'N', 'S') + '   ' + degrees(scene.camera[1], 'E', 'W')
+    const view = engine.fly(elapsed / 1000, { ...opts, live: !output, camera: free && camera.at })
+    const at = free ? camera.at : engine.flightCamera(elapsed / 1000)
+    $('position').textContent = degrees(at[0], 'N', 'S') + '   ' + degrees(at[1], 'E', 'W')
+    if (view.changing && !output) requestDraw()
     $('height').querySelector('span').textContent =
-      view.height < 1
-        ? Math.round(view.height * 1000) + ' m'
-        : view.height.toFixed(view.height < 20 ? 1 : 0) + ' km'
+      altitude(view.height)
     strip.style.setProperty('--progress', elapsed / duration())
     return
   }
@@ -209,16 +208,15 @@ function draw(output = false) {
       Math.max(0, (1 - (h / w) * scene.aspect) * 50) +
       '%)'
   } else canvas.style.clipPath = ''
-  const zoomed = Math.abs(camera.zoom) > 0.0001
   if (index || scene.city)
     $('lens').querySelector('span').textContent =
-      (zoomed ? Math.round((36 * Math.max(1, w / h / scene.aspect)) / view.sensor) : scene.lens) + ' mm'
-  const explore = !playing && (camera.zoom !== 0 || camera.at.some((v, i) => v !== camera.base[i]))
+      (camera.moved ? Math.round((36 * Math.max(1, w / h / scene.aspect)) / view.sensor) : scene.lens) + ' mm'
+  const explore = !playing && camera.moved
   engine.stream(explore ? camera.at : null, view.sensor, requestDraw)
-  const blending = engine.render(scene, camera.at, { ...opts, ...view, explore }, region)
-  if (blending) requestDraw()
+  const blending = engine.render(scene, camera.at, { ...opts, ...view, explore, live: !output }, region)
+  if (blending && !output) requestDraw()
   $('height').querySelector('span').textContent =
-    Math.round(camera.at[2]).toLocaleString('en-US') + ' km'
+    altitude(camera.at[2])
 }
 function requestDraw() {
   if (redraw) return
@@ -231,7 +229,7 @@ function setCompare(value) {
   value = !!value && !!scene.id
   if (value) {
     setPlaying(false)
-    camera = new Camera(scene)
+    camera.open(scene)
     $('original').src = 'photos/' + scene.id + '.jpg'
     $('wipe').value = 500
     $('wipe').oninput()
@@ -258,9 +256,9 @@ function setPlaying(value) {
     setCompare(false)
     editor(false)
     lastTime = performance.now()
+    free = false
     if (elapsed >= duration() - 300 || (scene.flight && elapsed >= LENGTH * 1000)) elapsed = 0
   }
-  goal = elapsed
   icon($('play'), value ? 'pause' : 'play')
   const label = (value ? 'Pause ' : 'Play ') + (scene.flight ? 'descent' : 'demo')
   $('play').querySelector('span').textContent = label
@@ -270,11 +268,24 @@ function setPlaying(value) {
 function reset() {
   pauseForInput()
   setCompare(false)
-  camera = new Camera(scene)
-  if (scene.flight) goal = elapsed = 0
-  look = [0, 0]
+  open()
+  if (scene.flight) elapsed = 0
   updateControls()
   requestDraw()
+}
+function open() {
+  free = false
+  camera.open(scene)
+}
+// Runs before each drag, wheel step or pinch.
+function grab() {
+  if (!$('editor').hidden && innerWidth < 760) editor(false)
+  setCompare(false)
+  pauseForInput()
+  if (scene.flight && !free) {
+    camera.open(scene, engine.flightCamera(elapsed / 1000), engine.across)
+    free = true
+  }
 }
 function pauseForInput() {
   if (playing) setPlaying(false)
@@ -293,12 +304,12 @@ async function select(i, auto = false, place) {
   try {
     if (!s.flight) await engine.prepare(s, engine.regionAt(s, s.camera))
     if (token !== sequence) return
-    elapsed = goal = 0
-    look = [0, 0]
+    elapsed = 0
     tour = auto
     index = next
     scene = s
-    camera = new Camera(scene)
+    open()
+    engine.forget()
     loadingRegion = scene.region || ''
     opts = scene.city ? { clouds: scene.clouds } : {}
     setCompare(compare)
@@ -325,11 +336,6 @@ function animate(time) {
         setPlaying(false)
       } else select(index + 1, true)
     } else if (scene.flight) draw()
-  } else if (scene.flight && Math.abs(goal - elapsed) > 1) {
-    // Glide to the scrolled position.
-    elapsed += (goal - elapsed) * (1 - Math.exp(-clamp(time - lastTime, 0, 150) / 110))
-    if (!$('editor').hidden) updateControls()
-    draw()
   }
   lastTime = time
   requestAnimationFrame(animate)
@@ -350,74 +356,16 @@ function togglePlay() {
   if (
     !scene.flight &&
     !playing &&
-    (camera.zoom !== 0 || camera.at.some((x, i) => x !== scene.camera[i]) || Object.keys(opts).length)
+    (camera.moved || Object.keys(opts).length)
   ) {
     select(0, true)
   }
   setPlaying(!playing)
 }
 function zoom(delta, x, y) {
-  setCompare(false)
-  pauseForInput()
-  if (scene.flight) {
-    goal = clamp(goal + delta * 2600, 0, LENGTH * 1000)
-    return
-  }
-  camera.scale(delta, x, y)
-  updateControls()
-  requestDraw()
+  grab()
+  camera.zoom(delta, x, y)
 }
-function pinch() {
-  const [a, b] = touch.values()
-  return [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5, Math.hypot(a.x - b.x, a.y - b.y)]
-}
-canvas.addEventListener('pointerdown', (e) => {
-  if (!$('editor').hidden && innerWidth < 760) editor(false)
-  if (!scene.flight) pauseForInput()
-  canvas.setPointerCapture(e.pointerId)
-  touch.set(e.pointerId, { x: e.clientX, y: e.clientY })
-})
-canvas.addEventListener('pointermove', (e) => {
-  const old = touch.get(e.pointerId)
-  if (!old) return
-  const x = e.clientX,
-    y = e.clientY
-  const before = touch.size === 2 && pinch()
-  touch.set(e.pointerId, { x, y })
-  if (scene.flight) {
-    if (before) {
-      const d = pinch()[2]
-      if (d > 0 && before[2] > 0) zoom(Math.log(d / before[2]))
-    } else {
-      const degrees = 45 / innerHeight
-      look = [look[0] - (x - old.x) * degrees, clamp(look[1] - (y - old.y) * degrees, -70, 80)]
-      requestDraw()
-    }
-    return
-  }
-  if (before) {
-    const [a, b, d] = pinch()
-    if (d > 0 && before[2] > 0) camera.scale(Math.log(d / before[2]), a, b)
-    camera.drag(before[0], before[1], a, b)
-  } else if (e.shiftKey || e.buttons === 2) camera.orbit(x - old.x, y - old.y)
-  else camera.drag(old.x, old.y, x, y)
-  updateControls()
-  requestDraw()
-})
-canvas.addEventListener('lostpointercapture', (e) => touch.delete(e.pointerId))
-canvas.addEventListener('contextmenu', (e) => e.preventDefault())
-canvas.addEventListener(
-  'wheel',
-  (e) => {
-    e.preventDefault()
-    zoom(
-      clamp(-e.deltaY * (e.deltaMode === 1 ? 0.045 : e.ctrlKey ? 0.012 : 0.0019), -0.45, 0.45),
-      e.clientX,
-      e.clientY,
-    )
-  },
-  { passive: false },
-)
 canvas.ondblclick = (e) => zoom(0.82, e.clientX, e.clientY)
 $('in').onclick = () => zoom(0.44)
 $('out').onclick = () => zoom(-0.44)
@@ -513,7 +461,10 @@ document.addEventListener('keydown', (e) => {
     fn()
   }
 })
-addEventListener('resize', () => requestDraw())
+addEventListener('resize', () => {
+  camera.fit()
+  requestDraw()
+})
 canvas.addEventListener('webglcontextlost', (e) => {
   e.preventDefault()
   fail(Error('Graphics context lost. Restoring the scene…'))
@@ -525,6 +476,16 @@ function fail(error) {
   $('loader').querySelector('progress').hidden = true
   $('loader').querySelector('span').textContent = error.message
 }
+const camera = new GrabCamera({
+  canvas,
+  probe: (...args) => engine?.probe(...args) ?? -1,
+  onStart: grab,
+  onChange() {
+    if (!$('editor').hidden) updateControls()
+    requestDraw()
+  },
+})
+camera.open(scene)
 try {
   engine = await createRenderer(canvas, () => $('loader').querySelector('progress').value++)
   await select(start, true, initialPlay ? null : initialCity)
@@ -532,7 +493,7 @@ try {
     throw Error($('loader').querySelector('span').textContent)
   if (linkedFlight) {
     tour = false
-    goal = elapsed = clamp(Number(link.get('t')) || 0, 0, 25.98) * 1000
+    elapsed = clamp(Number(link.get('t')) || 0, 0, 25.98) * 1000
   }
   setPlaying(linkedFlight ? !calm && !link.has('t') && link.get('demo') !== '0' : initialPlay)
   $('loader').hidden = true

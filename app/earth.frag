@@ -3,6 +3,7 @@ uniform vec3 eye;
 uniform mat3 axes;
 uniform vec2 resolution, lens; // half extents of the image plane
 uniform float height, exposure, seaTime, shift, roughness, glint, glare, shadows, bank, detail, transition;
+uniform vec3 probe; // Asks for the distance along one ray instead of an image.
 uniform vec4 rect, localRect, oldRect;
 uniform mat3 response;
 uniform sampler2DArray veilMap;
@@ -13,7 +14,7 @@ out vec4 frag;
 
 const float TOP=14.2;
 const vec3 SUNLIGHT=vec3(20.,19.4,18.6);
-float pixel, jitter;
+float pixel, jitter, aloft;
 
 // ---------------------------------------------------------------- fields
 float scaleOf(float foot){return clamp(log2(max(foot,1.e-6)/levels[0].w)*.5,0.,float(LEVELS-1));}
@@ -22,11 +23,15 @@ float inside(vec3 c){vec2 q=abs(c.xy-.5);return sat((.495-max(q.x,q.y))*16.);}
 float one(sampler2DArray map,int l,vec2 m,out vec4 a){
   vec3 c=place(l,m);float w=inside(c),k=fade[l];
   if(l==LEVELS-1)w=1.;
+#ifndef FADING
+  a=textureLod(map,c,0.);return w;
+#else
   if(k>=1.){a=textureLod(map,c,0.);return w;}
   vec3 d=vec3((m-old[l].xy)/old[l].z+.5,oldLayer[l]);
   float v=oldLayer[l]<0.?0.:l==LEVELS-1?1.:inside(d);w*=k;v*=1.-k;
   a=w+v>0.?(w*textureLod(map,c,0.)+v*textureLod(map,d,0.))/(w+v):vec4(0.);
   return w+v;
+#endif
 }
 vec4 sampleLevels(sampler2DArray map,vec2 m,float foot){
   float want=scaleOf(foot*stretch(m));
@@ -140,7 +145,7 @@ vec3 cloudLight(vec3 p,vec2 m,float h,float size,float crease,float foot,float c
     float occ=0.,s=max(.05,foot*.7);
     for(int i=0;i<4;i++){
       vec3 q=p+sun*s;float k;float f=max(foot,s*.45);
-      float e=cloud(ground(q),altitude(q),f,i<2?2:1,k);
+      float e=cloud(ground(q),altitude(q),f,i<1||(i<2&&foot<.1)?2:1,k);
       occ+=opacity(e,k,max(foot,s*.7))*s*1.05;
       s*=2.5;
     }
@@ -177,7 +182,7 @@ float veiled(vec2 m,float size,float foot,float k){
   float far=smoothstep(.02,.16,foot);
   if(far<=0.)return k;
   float a=sampleLevels(veilMap,m,foot).y;
-  return mix(k,min(k,-log(1.-min(a,.992))*1.6/max(.2,size)),far);
+  return mix(k,min(k,-log(1.-min(a,.992))*2.5/max(.2,size)),far);
 }
 Clouds march(vec3 ro,vec3 rd,float end){
   Clouds c=Clouds(vec3(0.),1.,0.);
@@ -187,9 +192,9 @@ Clouds march(vec3 ro,vec3 rd,float end){
   float cosine=dot(rd,sun),slope=max(.02,length(rd-zenith(ro)*dot(rd,zenith(ro))));
   // Close to a cloud, jitter hides the sampling. From afar it would only add grain.
   t+=jitter*max(.02,t*pixel)*(1.-smoothstep(.02,.09,t*pixel));
-  float before=t;bool outside=true;
+  float before=t,due=1.;bool outside=true;vec3 light=vec3(0.);
   for(int i=0;i<900;i++){
-    if(t>=stop||c.trans<.006)break;
+    if(t>=stop||c.trans<.015)break;
     vec3 p=ro+rd*t;float h=altitude(p);vec2 m=ground(p);
     float climb=dot(zenith(p),rd);
     // Large pixels still need several samples through the depth of a cloud.
@@ -202,17 +207,23 @@ Clouds march(vec3 ro,vec3 rd,float end){
     // Cross empty air in strides of the coarse peak map. It bounds every
     // cloud top within one of its cells, so nothing can be stepped over.
     float s=stretch(m),want=scaleOf(foot*s);
-    int l=min(int(want)+1,LEVELS-1);
+    int close=min(int(want)+1,LEVELS-1);
+    // Through a long lens, try longer strides first where the ray is well above the clouds.
+    int l=min(close+(foot<.1?1:0),LEVELS-1);
     bool skipped=false;
-    for(int k=0;k<2;k++){
+    for(int k=0;k<3;k++){
       vec3 q=place(l,m);
       if(inside(q)>0.||l==LEVELS-1){
         vec2 peak=textureLod(peakMap,q,0.).xy;
+#ifdef FADING
         if(fade[l]<1.&&oldLayer[l]>=0.){
           // Until the old map is gone, its clouds count too.
           vec3 o=vec3((m-old[l].xy)/old[l].z+.5,oldLayer[l]);
           peak.x=inside(o)>0.?max(peak.x,textureLod(peakMap,o,0.).x):20.;
-        }
+        }else if(fade[l]<1.&&l<LEVELS-1)peak.x=max(peak.x,textureLod(peakMap,place(l+1,m),0.).x+1.);
+#endif
+        // A coarser map is smoother, so its tops may lie a little low.
+        if(l>close)peak.x=max(peak.x,BASE)+1.;
         if(h>peak.x){
           float across=levels[l].z/256.*.95/(slope*s);
           before=t;
@@ -220,7 +231,7 @@ Clouds march(vec3 ro,vec3 rd,float end){
           skipped=true;outside=true;break;
         }
       }
-      l=max(0,int(want));
+      l=max(int(want),l-1);
     }
     if(skipped)continue;
     float size,crease;
@@ -230,7 +241,7 @@ Clouds march(vec3 ro,vec3 rd,float end){
     if(d>0.&&outside&&foot>.02){
       // Land on the surface itself, so neighboring pixels agree on where it is.
       float a=before,b=t;
-      for(int j=0;j<5;j++){
+      for(int j=0;j<(foot<.2?5:4);j++){
         float c_=.5*(a+b),s_;vec3 q=ro+rd*c_;
         if(cloud(ground(q),altitude(q),foot,4,s_)>0.)b=c_;else a=c_;
       }
@@ -243,22 +254,25 @@ Clouds march(vec3 ro,vec3 rd,float end){
     if(k>.02){
       ds=fine*mix(1.,2.2,1.-c.trans);
       float a=1.-exp(-k*ds);
-      vec3 light=cloudLight(p,m,h,size,crease,foot,cosine);
       float w=c.trans*a;
+      // Steps that add little share the light of the step before.
+      due+=w;
+      if(due>.04){light=cloudLight(p,m,h,size,crease,foot,cosine);due=0.;}
       c.light+=w*light;c.depth+=w*t;sum+=w;c.trans*=1.-a;
     }
     t+=ds;
   }
   c.depth=sum>0.?c.depth/sum:stop;
-  if(c.trans<.006)c.trans=0.;
+  if(c.trans<.015)c.trans=0.;
   return c;
 }
 
 // Ice and unresolved low cloud are thin relative to a ray's spacing. Each is one shell.
-void over(inout Clouds c,vec3 light,float a,float t){
-  bool front=c.trans>=1.||c.depth>t;
-  if(front){c.light=a*light+(1.-a)*c.light;c.depth=c.trans>=1.?t:mix(c.depth,t,a);}
-  else c.light+=c.trans*a*light;
+// Where a cloud top meets the shell within `soft` km, the two orders blend.
+void over(inout Clouds c,vec3 light,float a,float t,float soft){
+  float front=c.trans>=1.?1.:smoothstep(-soft,soft,c.depth-t);
+  c.light=mix(c.light+c.trans*a*light,a*light+(1.-a)*c.light,front);
+  c.depth=c.trans>=1.?t:mix(c.depth,t,a*front);
   c.trans*=1.-a;
 }
 void ice(inout Clouds c,vec3 ro,vec3 rd,float end){
@@ -278,7 +292,7 @@ void ice(inout Clouds c,vec3 ro,vec3 rd,float end){
     float toward=sampleLevels(veilMap,m+sun.xz*3.,t*pixel).x;
     float thick=exp(-.55*max(0.,toward)/max(.2,mu+.15));
     vec3 light=solar(H,mu)*(hg(cosine,.6)*.75+.055+.13*max(0.,mu))*mix(.55,1.,thick)*(.75+.35*a)+skylight(H,mu)*.2;
-    over(c,light,a,t);
+    over(c,light,a,t,1.2/across);
   }
 }
 // Clouds smaller than a texel keep their mean cover and a trace of their relief.
@@ -297,7 +311,7 @@ void crowd(inout Clouds c,vec3 ro,vec3 rd,float end){
   float shade=clamp(1.+relief*1.9,.45,1.35);
   float lit=mix(1.,sunlit(m,max(H+1.,BASE+v.z+.4),foot),.55);
   vec3 light=solar(H,mu)*(.035+.19*max(0.,mu)+.10*hg(dot(rd,sun),.5))*shade*lit+skylight(H,mu)*.42;
-  over(c,light,a*.96,t);
+  over(c,light,a*.96,t,.01);
 }
 
 // ---------------------------------------------------------------- air
@@ -309,11 +323,13 @@ void breathe(inout Air o,vec3 ro,vec3 rd,float start,float end,int count,float p
   for(int i=0;i<40;i++){
     if(i>=count)break;
     float x=float(i+1)/float(count);
-    float next=start+span*(inward?1.-pow(1.-x,1.7):pow(x,power));
-    // Rays past the limb gather samples around their lowest point.
-    if(nearest>0.){
+    // Within the air, samples gather near the viewer. From above they gather toward the
+    // ground or, past the limb, around the lowest point. The spacing changes gradually.
+    float next=start+span*pow(x,power);
+    if(inward)next=mix(next,start+span*(1.-pow(1.-x,1.7)),aloft);
+    else if(nearest>0.){
       float u=2.*x-1.,k=sign(u)*pow(abs(u),2.2);
-      next=nearest+(k<0.?k*(nearest-start):k*(end-nearest));
+      next=mix(next,nearest+(k<0.?k*(nearest-start):k*(end-nearest)),aloft);
     }
     float ds=next-last,t=last+ds*(.3+.4*jitter);
     vec3 p=ro+rd*t;float h=max(0.,altitude(p)),mu=dot(zenith(p),sun);
@@ -329,15 +345,12 @@ Air atmosphere(vec3 ro,vec3 rd,float end,Clouds c,bool sea){
   Air o=Air(vec3(0.),vec3(1.),vec3(1.));
   float start=max(0.,shell(ro,rd,AIR).x);
   if(end<=start)return o;
-  // Rays from space gather samples toward the dense lower air.
-  bool inward=start>0.&&sea;
-  float power=start>0.?1.:2.2;
-  float nearest=start>0.&&!sea?-(dot(ro,rd)+R*rd.y):0.;
+  float nearest=sea?0.:clamp(-(dot(ro,rd)+R*rd.y),0.,end);
   if(c.trans>.98||c.depth>=end){
-    breathe(o,ro,rd,start,end,36,power,inward,nearest);o.near=o.trans;return o;
+    breathe(o,ro,rd,start,end,36,2.2,sea,nearest);o.near=o.trans;return o;
   }
   // End one span exactly at the cloud. Haze behind it shows only through gaps.
-  breathe(o,ro,rd,start,max(start,c.depth),26,start>0.?1.:1.8,start>0.,0.);
+  breathe(o,ro,rd,start,max(start,c.depth),26,1.8,true,0.);
   o.near=o.trans;
   if(c.trans>0.){
     Air far=Air(vec3(0.),o.trans,vec3(1.));
@@ -534,13 +547,17 @@ vec3 stars(vec3 d){
   return smoothstep(.977,1.,hash(cell))*exp(-dot(delta,delta)*68.)*smoothstep(1200.,2600.,height)*vec3(.5,.6,.85);
 }
 void main(){
-  vec2 xy=(gl_FragCoord.xy/resolution*2.-1.-vec2(0.,shift))*lens;
+  vec2 xy=(mix(gl_FragCoord.xy/resolution*2.-1.,probe.xy,probe.z)-vec2(0.,shift))*lens;
   vec3 rd=normalize(axes*vec3(xy,1.));
-  pixel=2.*lens.y/resolution.y;
+  pixel=2.*lens.y/resolution.y;aloft=smoothstep(15.,80.,height);
   jitter=fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),vec2(.06711056,.00583715))));
   vec2 globe=shell(eye,rd,0.),air=shell(eye,rd,AIR);
   bool hit=globe.x>0.&&globe.y>=globe.x&&dot(rd,zenith(eye))<0.;
   float end=hit?globe.x:max(0.,air.y);
+#ifdef PROBE
+  Clouds c=march(eye,rd,end);
+  frag=vec4(c.trans<.6?c.depth:hit?end:-1.);
+#else
   vec3 color=vec3(0.);
   if(hit)color=surface(eye,rd,end);
   float edge=length(rd-sun);
@@ -550,7 +567,7 @@ void main(){
     // blend the two over a wide range of scales.
     vec2 deck=shell(eye,rd,1.5);
     float scale=(deck.y>0.?max(0.,deck.x):max(0.,-(dot(eye,rd)+R*rd.y)))*pixel;
-    float flat_=smoothstep(.45,1.8,scale);
+    float flat_=smoothstep(.35,1.2,scale);
     Clouds c=Clouds(vec3(0.),1.,0.);
     if(flat_<1.)c=march(eye,rd,end);
     if(flat_>0.){
@@ -581,4 +598,5 @@ void main(){
   // Break up 8-bit contours in the smooth upper sky.
   color+=(jitter-.5)/255.;
   frag=vec4(color,1.);
+#endif
 }

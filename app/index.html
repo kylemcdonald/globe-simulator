@@ -13,7 +13,7 @@
   <body class="loading">
     <main id="viewer" aria-label="Interactive Earth simulation">
       <canvas
-        aria-label="Drag to rotate Earth. Scroll or pinch to zoom. Shift-drag to orbit the center of the map."
+        aria-label="Drag to orbit Earth. Scroll or pinch to zoom. Shift-drag to orbit the center of the map."
       ></canvas>
       <img alt="Original ISS photograph" id="original" draggable="false" hidden />
       <div id="comparison" hidden>
@@ -119,7 +119,7 @@
             <span data-icon="altitude" id="height"><span></span></span>
             <span data-icon="calendar" id="date" hidden><span></span></span>
             <span data-icon="lens" id="lens" hidden><span></span></span>
-            <span data-icon="drag" id="drag"><span>Drag to rotate</span></span>
+            <span data-icon="drag" id="drag"><span>Drag to orbit</span></span>
             <span data-icon="scroll" id="scroll"><span>Scroll to zoom</span></span>
           </div>
         </section>
@@ -164,17 +164,17 @@
         cloud, how tall and of which type belongs in each place, and follow the photographs where
         possible. Camera angles are fitted estimates. Select Compare to drag between images.
         Difference shows the absolute RGB difference, with closer matches appearing darker. Descent
-        flies from orbit to a sandbar in the central Pacific. Scroll to travel along it and drag to
-        look around.
+        flies from orbit to a sandbar in the central Pacific. Drag or scroll at any moment to leave
+        its path and explore. Any other place can be visited down to the water the same way.
       </p>
       <p id="frame-info"></p>
       <dl>
-        <dt>Rotate Earth</dt>
+        <dt>Orbit the point under the pointer</dt>
         <dd>Drag</dd>
-        <dt>Zoom</dt>
+        <dt>Pan</dt>
+        <dd>Right drag or Shift + drag</dd>
+        <dt>Zoom to the pointer</dt>
         <dd>Scroll or pinch</dd>
-        <dt>Orbit map center</dt>
-        <dd>Shift + drag</dd>
         <dt>Change view</dt>
         <dd>← &nbsp; →</dd>
         <dt>Play or pause</dt>
@@ -207,6 +207,9 @@
         >, adapted from Pekel et al., Nature (2016).
       </p>
     </dialog>
+    <script type="importmap">
+      { "imports": { "three": "./vendor/three.core.min.js" } }
+    </script>
     <script type="module" src="main.js"></script>
   </body>
 </html>

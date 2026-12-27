@@ -147,7 +147,7 @@ float shallow(vec3 home,vec4 c,float texel,out float blur){
   return energy-.68*mix(.75,1.,grain)*log((1.-min(c.r,.985))/max(c.r,.002));
 }
 // Mean cover of a texel, from the energy it resolves and the spread it does not.
-float share(float energy,float blur){return 1./(1.+exp(-clamp((energy-.50)/(.59*blur+.05),-30.,30.)));}
+float share(float energy,float blur){return 1./(1.+exp(-clamp((energy-.56)/(.59*blur+.05),-30.,30.)));}
 `
 
 // Weather at the scale of one level: the painted controls, plus what they leave open.

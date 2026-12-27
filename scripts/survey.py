@@ -15,7 +15,8 @@ from playwright.sync_api import sync_playwright
 OUT = Path("data/survey")
 HARNESS = """
 import { scenes, R } from './scenes.js'
-import { Camera, lookAt } from './camera.js'
+import { layout, lookAt } from './camera.js'
+import { GrabCamera } from './grab.js'
 import { places } from './places.js'
 import { createRenderer } from './renderer.js'
 import { coverage } from './tiles.js'
@@ -26,12 +27,18 @@ canvas.width=960
 canvas.height=600
 window.orbitTest=()=>{
   let drift=0
-  for(const scene of [...scenes,...places]){
-    const cam=new Camera(scene)
-    const center=()=>cam.cursor(innerWidth/2,innerHeight/2)
-    const at=center()
-    for(let i=0;i<16;++i)cam.orbit(16,-3)
-    drift=Math.max(drift,R*Math.hypot(...center().map((v,i)=>v-at[i])))
+  const cam=new GrabCamera({canvas:document.createElement('canvas')}), c=cam.controls
+  Object.defineProperty(c.domElement,'getBoundingClientRect',{value:()=>({left:0,top:0,width:innerWidth,height:innerHeight,right:innerWidth,bottom:innerHeight})})
+  for(const scene of [...scenes,...places])for(const [x,y] of [[.5,.6],[.3,.8],[.7,.7]]){
+    cam.open(scene)
+    const at=[x*innerWidth,y*innerHeight]
+    c.grabAt(...at)
+    // The grabbed point has to stay under the pointer through turns and zooms.
+    const check=()=>{const p=c.grabPoint.clone().project(cam.eye);drift=Math.max(drift,Math.hypot((p.x+1)/2*innerWidth-at[0],(1-p.y)/2*innerHeight-at[1]))}
+    for(let i=0;i<16;++i){c.orbit(16,-3);check()}
+    for(let i=0;i<12;++i){c.zoomByScale(.7,c.grabPoint.clone());check()}
+    if(!cam.moved||Math.abs(cam.at[2]/scene.camera[2]-1)<.1)throw Error('camera did not move')
+    if(cam.at.some(v=>!Number.isFinite(v))||cam.altitude()<.0079)throw Error('camera lost '+cam.at)
   }
   return drift
 }
@@ -46,11 +53,11 @@ window.sample=async ({city,lat,lon,height,lens,tilt,bearing,frame,zoom,limb,tile
     const dec=Math.max(-23,Math.min(23,.69*lat))
     s={...s,camera:lookAt(lat,lon,height,tilt,bearing,lens),sun:[dec,lon-47]}
   }
-  const camera=new Camera(s)
-  if(zoom)camera.scale(zoom)
-  const cam=camera.at, region=engine.regionAt(s,cam)
+  const cam=s.camera.slice()
+  if(zoom)cam[2]*=Math.exp(-zoom)
+  const region=engine.regionAt(s,cam)
   await engine.prepare(s,region)
-  const view=lat!==undefined || limb!==undefined ? {sensor:36/cam[6]} : camera.layout(1.6)
+  const view=lat!==undefined || limb!==undefined ? {sensor:36/cam[6]} : layout(s,s.camera,cam[2],1.6)
   let loaded=false
   if(tiles && coverage(cam,view.sensor)){
     loaded=await Promise.race([
@@ -79,8 +86,8 @@ def sample(page, name, **params):
 
 def regressions(page):
     drift = page.evaluate("orbitTest()")
-    assert drift < 1e-6, drift
-    print(f"Maximum center drift {drift * 1e3:.6f} m")
+    assert drift < 0.05, drift
+    print(f"The grabbed point moved at most {drift:.1e} pixels")
     for h in (420, 1000, 5400):
         for angle in (-0.4, 0, 0.55):
             image, _ = sample(page, f"sun-{h}-{angle}", height=h, limb=angle)

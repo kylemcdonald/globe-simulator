@@ -24,18 +24,19 @@ Open **Adjust → Explore a city** for fourteen independent 420 km views. Direct
 
 | Input | Action |
 |---|---|
-| Drag | Rotate Earth under the pointer |
-| Wheel, pinch, + or − | Zoom between the distant globe and a telephoto view up to approximately 1,200 mm |
-| Shift-drag or secondary drag | Orbit and tilt around the point at screen center |
+| Drag | Orbit the cloud or ground under the pointer |
+| Shift-drag, secondary drag or two fingers | Pan. The grabbed point stays under the pointer |
+| Wheel, pinch, + or − | Zoom toward the pointer, from 40,000 km down to 8 m |
 | Space, left or right arrow | Toggle playback or switch views |
 | 0 or R | Return to the globe or restore the current camera |
 | C | Reset to the fitted viewpoint and compare with the astronaut photo |
 | D | Toggle the absolute RGB difference. Darker areas match more closely |
 | S | Adjust the Sun, clouds, haze, ocean glint, exposure, tilt and roll |
-| Descent: wheel, pinch, + or − | Travel forward or back along the flight |
-| Descent: drag | Look around |
+| Descent: drag, wheel or pinch | Leave the path and explore. Play or the flight time slider returns to it |
 | H or F | Hide the interface or toggle full screen |
 | Adjust → Save render | Export the simulation as a PNG without interface elements or reference imagery |
+
+The camera is [three-grab-camera](https://github.com/kylemcdonald/three-grab-camera), bundled in `app/vendor/` with the core of Three.js. `app/grab.js` adapts it to a globe: up is the local vertical near the ground and the Earth's axis from afar, pans follow the curve of the ground, and the camera stays above the surface. The lens widens as the camera leaves a photograph.
 
 The settings panel shows the camera subpoint. The center of an oblique photograph can be hundreds of kilometers away. Turn off **Use frame cloud coverage** to see the global weather field at the same camera position. **Cloud shadows** affects the ground and atmospheric light shafts. Internal cloud shading remains visible.
 
@@ -54,7 +55,9 @@ No cloud is stored as a picture or a list. The maps in `app/controls/` say what 
 | Ice | Amount of cirrus and anvil ice |
 | Sheet | 0 for separate cumulus, 1 for a continuous layer |
 
-- `cover.jpg` and `kind.webp` cover the globe. `scripts/controls.py` separates one satellite composite into the four channels by brightness, texture and latitude. The types are estimates, not observations.
+- `cover.jpg` and `kind.webp` cover the globe. The cover is blurred to about 25 km, so it says only how much cloud belongs in a region. No satellite cloud is ever drawn.
+- Seen from afar, clouds are the average of the ones that appear up close. The same moisture and noise define both, and each level replaces the noise it cannot resolve with its expected cover and height.
+- `scripts/controls.py` separates one satellite composite into the four channels by brightness, texture and latitude. The types are estimates, not observations.
 - Fifteen patches refine it around twelve photographs, the limb of the Namibian sunrise, and the descent. They are part of the world in every view and fade into it at ragged edges. `scripts/weather.py` estimates cloud amounts from NASA masks and local brightness. The sunrise patch and the towers of the descent are painted by hand.
 - `cirrus.webp` is an atlas of sixteen simulated trails of falling ice: hooks, plumes, veils and tangles. `scripts/cirrus.py` makes it by dropping crystals through sheared, turbulent wind. The renderer scatters single trails at three sizes, turned along the wind, so no repeating stripes form.
 
@@ -62,11 +65,11 @@ The reference RGB images appear only in the comparison interface and filmstrip. 
 
 ### Passes
 
-- `app/passes.js` prepares six nested maps, 24 to 24,576 km wide, around the area in view. Noise at several scales competes for the painted moisture, with a threshold calibrated so that the area of cloud equals the cover. Up close, separate rising heads replace the continuous surface. Positions are hashed from cells in space, so a cloud keeps its place at every zoom. Further passes build shadow heights, scattering tables and waves. They run again only when the view leaves a map or the Sun moves.
-- `app/earth.frag` traces the height maps as volumes, with billows that refine as a pixel's footprint shrinks. Clouds too small to draw become a translucent layer with the same mean cover. It integrates Rayleigh and aerosol scattering, ozone absorption, cloud shadows in the air, and water with resolved waves near the viewer and statistical roughness beyond.
+- `app/passes.js` prepares six nested maps, 24 to 24,576 km wide, around the area in view. Noise at several scales competes for the painted moisture, with a threshold calibrated so that the area of cloud equals the cover. Up close, separate rising heads replace the continuous surface. Positions are hashed from cells in space, so a cloud keeps its place at every zoom. Further passes build shadow heights, scattering tables and waves. They run again only when the view leaves a map or the Sun moves. A map that moves is built in a spare layer, at most one per frame, and dissolves in over half a second.
+- `app/earth.frag` traces the height maps as volumes, with billows that refine as a pixel's footprint shrinks. Light scatters through each cloud in four orders, so shaded sides stay soft. Clouds too small to draw become one translucent layer with the same mean cover, which is far cheaper. The two blend across a range of scales. It integrates Rayleigh and aerosol scattering, ozone absorption, cloud shadows in the air, and water with resolved waves near the viewer and statistical roughness beyond.
 - `app/earth.glsl` holds the shared geometry in a local frame, accurate from millimeters to thousands of kilometers. `app/renderer.js` runs the passes.
 - `app/looks.json` stores exposure, haze, wave roughness, glint and a linear color response for each photograph, fitted by `scripts/looks.py`. The globe and cities share one neutral look. It and the nearly black sunrise frame are set by hand.
-- `app/camera.js` and `app/scenes.js` hold orbital orientation, lens projection, zoom and calibrated presets, in km on a sphere of radius 6,371 km. The land is textured with relief shading and has no displaced terrain. Lens stars and window reflections are not modeled.
+- `app/camera.js`, `app/grab.js` and `app/scenes.js` hold lens projection, interaction and calibrated presets, in km on a sphere of radius 6,371 km. The land is textured with relief shading and has no displaced terrain. Lens stars and window reflections are not modeled.
 - `scripts/terrain.py` assembles eight regional mosaics with water occurrence in the alpha channel. `scripts/cities.py` prepares the fourteen urban footprints. `app/tiles.js` can fetch finer cloudless imagery and water tiles in Web Mercator. A new mosaic fades in over the last one. At zoom level 14 the mask comes from the level 13 parent tile. It sends tile coordinates to EOX and Google Cloud Storage without credentials or referrer. Coverage and dates vary by region.
 
 The renderer needs WebGL 2 with floating-point render targets.
@@ -113,6 +116,7 @@ python -m playwright install chromium
 python scripts/calibrate.py
 python scripts/check.py "$SIMULATOR_URL"
 python scripts/survey.py "$SIMULATOR_URL"
+python scripts/zoom.py "$SIMULATOR_URL"
 ```
 
 Set `SIMULATOR_URL` to the root URL of the running server. Use `--browser` with an existing Chromium executable and `--vulkan` for a compatible hardware-accelerated Linux setup.
@@ -121,7 +125,9 @@ Calibration uses contrast-normalized RootSIFT matches, robust homography inlier 
 
 The browser check exercises controls and renders each frame at its original aspect ratio. It writes PNGs and `data/checks/comparison.csv` with the absolute difference of mean channel values and the RGB root-mean-square error after area averaging to 32 × 20 pixels. The latter emphasizes large-scale composition. All columns use 8-bit units. The images include features outside the scope of the model such as station hardware and optical effects. Use the comparison slider to inspect spatial mismatches.
 
-The survey verifies the Shift-drag pivot, solar occlusion at three heights and continuity across 1,350 km over Italy, Cuba and Angola. It renders all thirteen wider views, all cities and 24 locations sampled uniformly over the sphere. Images and camera coordinates go to `data/survey/`. Use `--seed` and `--samples` for another set and `--tiles` to test live terrain requests at the random locations.
+The zoom check flies from 12,000 km to 6 km in two places. It fails if new detail appears at once instead of dissolving, or if one step changes more than those around it.
+
+The survey verifies that a grabbed point stays under the pointer, solar occlusion at three heights and continuity across 1,350 km over Italy, Cuba and Angola. It renders all thirteen wider views, all cities and 24 locations sampled uniformly over the sphere. Images and camera coordinates go to `data/survey/`. Use `--seed` and `--samples` for another set and `--tiles` to test live terrain requests at the random locations.
 
 To regenerate the maps, run `scripts/terrain.py`, `scripts/weather.py`, `scripts/cirrus.py` and `scripts/controls.py` in that order. With the simulator running, `python scripts/looks.py "$SIMULATOR_URL"` then refits the film. The raw source files remain in `data/cache/`. Use `python scripts/cities.py "$SIMULATOR_URL"` to regenerate city maps from the same tile path as the viewer. Add `--only rome tokyo` to rebuild individual cities. The world thumbnail is a crop of the overview render.
 
@@ -132,4 +138,5 @@ To regenerate the maps, run `scripts/terrain.py`, `scripts/weather.py`, `scripts
 - Global color, clouds, normal, night and specular maps adapted and repacked from [Solar System Scope](https://www.solarsystemscope.com/textures/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 - [Sentinel-2 cloudless](https://s2maps.eu/) by EOX IT Services GmbH. Contains modified Copernicus Sentinel data 2016 and 2017. The original [s2cloudless layer](https://tiles.maps.eox.at/wmts/1.0.0/WMTSCapabilities.xml) is used under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Regional mosaics are cropped, reprojected for rendering and combined with separate water masks.
 - Water occurrence masks adapted from [EC JRC Global Surface Water v1.4](https://global-surface-water.appspot.com/download). Jean-François Pekel et al., [High-resolution mapping of global surface water and its long-term changes](https://doi.org/10.1038/nature20584), Nature 540, 418–422 (2016).
+- [Three.js](https://threejs.org/) and [three-grab-camera](https://github.com/kylemcdonald/three-grab-camera) are bundled under the [MIT License](app/vendor/LICENSES.txt).
 - [Inter](https://rsms.me/inter/) is bundled under the [SIL Open Font License](app/assets/inter-license.txt).
