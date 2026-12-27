@@ -9,6 +9,7 @@ import numpy as np
 from download import ROOT, sites
 from fields import blur
 from learn import target
+from pack import check_gps
 from playwright.sync_api import sync_playwright
 
 CONFIGS = {
@@ -32,25 +33,40 @@ async () => {
     const src=await fetch('./samples/'+key+'.bin')
     engine.set(meta,await src.arrayBuffer())
   }
+  window.snapshot=()=>gl.canvas.toBlob(blob=>{
+    const link=document.createElement('a')
+    link.href=URL.createObjectURL(blob)
+    link.download='simulation.png'
+    link.click()
+    setTimeout(()=>URL.revokeObjectURL(link.href),5000)
+  })
   window.measure=opts=>{
     engine.draw({...opts,pixels:3200})
     gl.readPixels(0,0,3200,3200,gl.RGBA,gl.UNSIGNED_BYTE,pixels)
     if(gl.getError()) throw Error('WebGL read failed')
     const sums=new Float64Array(128*128), power=new Float64Array(128*128)
+    const coarse=new Float64Array(128*128), strip=new Float64Array(640)
     for(let y=0;y<3200;y++) {
       let k=(3199-y)*3200*4
       let block=Math.floor(y/25)*128
       for(let i=0;i<128;i++) {
         let a=0,b=0
-        for(let j=0;j<25;j++,k+=4){
-          const f=(pixels[k]+pixels[k+1]+pixels[k+2])/765
-          a+=f; b+=f*f
+        for(let u=0;u<5;u++){
+          const m=5*i+u
+          for(let j=0;j<5;j++,k+=4){
+            const f=(pixels[k]+pixels[k+1]+pixels[k+2])/765
+            a+=f; b+=f*f; strip[m]+=f
+          }
+          if(y%5===4) {
+            coarse[block+i]+=strip[m]**2/15625
+            strip[m]=0
+          }
         }
         sums[block+i]+=a/625
         power[block+i]+=b/625
       }
     }
-    return [Array.from(sums),Array.from(power)]
+    return [Array.from(sums),Array.from(power),Array.from(coarse)]
   }
   window.timing=mode=>{
     const out=[]
@@ -83,7 +99,8 @@ def ssim(a, b):
 
 
 def compare(stats, ref):
-    mean, power = np.array(stats).reshape(2, 128, 128)
+    mean, power, coarse = np.array(stats).reshape(3, 128, 128)
+    fine = np.sqrt(blur((power - coarse).clip(0), 1.6) + 1e-6)
     sigma = np.sqrt(blur((power - mean**2).clip(0), 1.6) + 1e-6)
     true, sd = ref[:2].astype("d")
     a, b = [x.reshape(32, 4, 32, 4).mean((1, 3)) for x in (mean, true)]
@@ -92,6 +109,9 @@ def compare(stats, ref):
         "mae1k": 255 * np.abs(a - b).mean(),
         "r1k": np.corrcoef(a.ravel(), b.ravel())[0, 1],
         "ssim250": ssim(mean, true),
+        "fine": 255 * fine.mean(),
+        "fine_target": 255 * (ref[2] * sd).mean(),
+        "fine_error": 255 * np.abs(fine - ref[2] * sd).mean(),
         "contrast": 255 * sigma.mean(),
         "target": 255 * sd.mean(),
         "contrast_error": 255 * np.abs(sigma - sd).mean(),
@@ -122,6 +142,9 @@ def evaluate(args):
             "--enable-gpu",
         ]
     results = {}
+    staging = ROOT / "staging"
+    staging.mkdir(exist_ok=True)
+    images = []
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=args.browser, args=flags)
         page = browser.new_page()
@@ -146,11 +169,23 @@ def evaluate(args):
                 name: compare(page.evaluate("opts=>measure(opts)", options), ref)
                 for name, options in CONFIGS.items()
             }
+            if args.images:
+                # 'simulated' is last. Export exactly the evaluated RGBA buffer.
+                assert list(CONFIGS)[-1] == "simulated"
+                with page.expect_download() as download:
+                    page.evaluate("snapshot()")
+                path = staging / (key + "-simulation.png")
+                download.value.save_as(path)
+                images.append(path)
             print(
                 key, np.round(list(results[key]["simulated"].values()), 3), flush=True
             )
         browser.close()
-    report = {"benchmark": info, "scenes": results}
+    if images:
+        check_gps(images)
+        for path in images:
+            path.replace(ROOT / "public" / path.name)
+    report = {"benchmark": info, "scenes": results, "images": args.images}
     for split in ["train", "dev", "test"]:
         sub = {
             s["key"]: results[s["key"]]
@@ -170,6 +205,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url", help="URL of the served cloud-lab directory")
     parser.add_argument("--browser", type=Path)
+    parser.add_argument(
+        "--images",
+        action="store_true",
+        help="Save lossless 3200 px simulation frames after metadata checks",
+    )
     parser.add_argument("--vulkan", action="store_true")
     parser.add_argument(
         "--scenes", nargs="+", help="Run selected keys without updating public metrics"

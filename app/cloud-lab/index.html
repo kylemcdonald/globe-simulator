@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#090d12" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Cloud lab · Orbital</title>
+    <link rel="icon" href="../mark.svg" />
+    <link rel="preload" href="../assets/inter.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="./style.css" />
+    <script type="module" src="./main.js"></script>
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="../"><img src="../mark.svg" width="34" height="34" alt="" />Orbital</a>
+      <a class="back" href="../clouds/"
+        >Satellite guide <svg viewBox="0 0 20 20"><path d="M4 10h12m-6-6 6 6-6 6" /></svg
+      ></a>
+    </header>
+    <main>
+      <div class="intro">
+        <div>
+          <h1>Cloud lab</h1>
+          <p>
+            From a 500 m satellite view to simulated clouds. Compare the result with a 10 m pass over the
+            same water.
+          </p>
+        </div>
+        <button class="outlined" id="browse" aria-haspopup="dialog">
+          <svg viewBox="0 0 20 20"><path d="M3 3h5v5H3zM12 3h5v5h-5zM3 12h5v5H3zM12 12h5v5h-5z" /></svg>
+          Browse 42 scenes
+        </button>
+      </div>
+      <div id="status" role="status">Preparing satellite fields…</div>
+      <p id="fallback" hidden>
+        Showing saved seed 1 renders. Enable WebGL 2 for live detail controls, other bands and 3D motion.
+      </p>
+      <section id="lab" aria-label="Cloud reconstruction" data-view="compare" hidden>
+        <div class="tools">
+          <div class="scene">
+            <button class="round" id="prev" aria-label="Previous scene">
+              <svg viewBox="0 0 20 20"><path d="m12.5 4-6 6 6 6" /></svg>
+            </button>
+            <button class="round" id="next" aria-label="Next scene">
+              <svg viewBox="0 0 20 20"><path d="m7.5 4 6 6-6 6" /></svg>
+            </button>
+            <div aria-live="polite">
+              <button id="pick" aria-haspopup="dialog">
+                <span id="location"></span><svg viewBox="0 0 20 20"><path d="m5 8 5 5 5-5" /></svg>
+              </button>
+              <p class="date"><span id="date"></span><span id="split"></span></p>
+            </div>
+          </div>
+          <div class="group" id="views" role="group" aria-label="View">
+            <button value="compare">
+              <svg viewBox="0 0 20 20"><path d="M2 4h16v12H2zM7.4 4v12M12.6 4v12" /></svg>Compare
+            </button>
+            <button value="swipe">
+              <svg viewBox="0 0 20 20"><path d="M10 2v16M2 10h5m-2-2-2 2 2 2m13-2h-5m2-2 2 2-2 2" /></svg
+              >Swipe
+            </button>
+            <button value="volume">
+              <svg viewBox="0 0 20 20"><path d="m10 2 7 4v8l-7 4-7-4V6zM3 6l7 4 7-4m-7 4v8" /></svg>3D
+              &amp; motion
+            </button>
+          </div>
+        </div>
+        <div class="workspace">
+          <div id="stage">
+            <article class="panel input">
+              <div class="picture" tabindex="0" aria-label="GOES input, press Enter to zoom">
+                <canvas id="abi"></canvas>
+                <div class="tag">GOES-18</div>
+                <div class="bar"></div>
+                <span class="annotation" id="inputStamp"></span>
+              </div>
+              <div class="caption">
+                <select id="channel" aria-label="Inspect a GOES input">
+                  <option value="0">B02 · Red</option>
+                  <option value="1">B02 · Aligned red</option>
+                  <option value="2">B04 · Cirrus</option>
+                  <option value="3">B05 · Snow / ice</option>
+                  <option value="9">B06 · Particle size</option>
+                  <option value="4">B07 · Shortwave IR</option>
+                  <option value="5">B13 · Clean IR</option>
+                  <option value="10">B15 − B13 · IR difference</option>
+                  <option value="6">Cloud-top height</option>
+                  <option value="7">Optical depth</option>
+                  <option value="8">Ice phase</option>
+                </select>
+                <span id="units"></span>
+              </div>
+            </article>
+            <article class="panel generated">
+              <div class="picture" tabindex="0" aria-label="Simulated clouds, press Enter to zoom">
+                <canvas id="simulation"></canvas>
+                <div class="tag accent"><i></i>Simulation</div>
+                <div class="bar"></div>
+                <span class="annotation" id="clock"></span>
+              </div>
+              <div class="caption">
+                <strong id="renderTitle">Procedural detail</strong><span id="number"></span>
+              </div>
+            </article>
+            <article class="panel reference">
+              <div class="picture" tabindex="0" aria-label="Sentinel reference, press Enter to zoom">
+                <img id="reference" alt="Sentinel-2C reference" draggable="false" />
+                <div class="tag">Sentinel-2C</div>
+                <div class="bar"></div>
+                <span class="annotation" id="refStamp"></span>
+              </div>
+              <div class="caption"><strong>Observed RGB</strong><span>10 m</span></div>
+            </article>
+            <div id="divider" hidden><span>‹ ›</span></div>
+            <input
+              id="wipe"
+              hidden
+              type="range"
+              aria-label="Reveal Sentinel from right"
+              min="0"
+              max="100"
+              value="50"
+            />
+          </div>
+          <aside>
+            <div class="extra">
+              <h2 id="heading"></h2>
+              <p id="description"></p>
+            </div>
+            <div class="controls">
+              <div class="option">
+                <span>View width</span>
+                <div class="group" id="widths" role="group" aria-label="View width">
+                  <button value="32">32 km</button><button value="12">12 km</button
+                  ><button value="4">4 km</button>
+                </div>
+              </div>
+              <div class="option">
+                <label for="detail">Detail</label>
+                <input type="range" min="0" max="100" value="100" id="detail" />
+                <output for="detail" id="amount">100%</output>
+              </div>
+              <button class="outlined" id="seed">
+                <svg viewBox="0 0 20 20">
+                  <path
+                    d="M2 5h2c4 0 6 10 11 10h3m-3-3 3 3-3 3M2 15h2c1.7 0 2.7-1 4-3m4-5c1-1.5 2.4-2 3.5-2h2.5m-3-3 3 3-3 3"
+                  /></svg
+                >New seed
+              </button>
+              <button class="quiet" id="reset">Reset</button>
+            </div>
+            <div id="motion" hidden>
+              <div class="option">
+                <label for="tilt">Tilt</label
+                ><input type="range" id="tilt" min="0" max="51" value="41" /><output
+                  id="angle"
+                  for="tilt"
+                ></output>
+              </div>
+              <div class="option">
+                <button class="outlined" id="play">Play</button
+                ><input
+                  type="range"
+                  min="-60"
+                  max="60"
+                  value="0"
+                  aria-label="Seconds from Sentinel pass"
+                  id="time"
+                /><output id="offset" for="time">0 s</output>
+              </div>
+              <p id="speed"></p>
+            </div>
+            <p id="guide"></p>
+            <p id="images" hidden>
+              3,200 × 3,200 px &nbsp; <a id="renderFile">Simulation · seed 1</a> &nbsp;
+              <a id="referenceFile">Sentinel RGB</a>
+            </p>
+          </aside>
+        </div>
+        <div id="rail" aria-label="Selected examples"></div>
+        <div class="report">
+          <section>
+            <h2>How close is the match?</h2>
+            <p id="finding">
+              The test covers 11 scenes from three regions excluded from training and model selection.
+            </p>
+            <div id="scores" hidden>
+              <div class="group" role="group" aria-label="Benchmark subset" id="subset">
+                <button value="test" aria-pressed="true">11 test scenes</button>
+                <button value="current" aria-pressed="false">This scene</button>
+              </div>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Method</th>
+                    <th>1 km error ↓</th>
+                    <th>Correlation ↑</th>
+                    <th>Texture error ↓</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+              <p class="note">
+                Errors use a 0–255 brightness scale. Correlation compares 1 km averages. Texture error
+                measures the difference in local contrast inside 250 m squares. All scores use the full
+                overhead view and seed 1.
+              </p>
+              <div id="footprint" hidden>
+                <h3>Bright cloud area</h3>
+                <p id="areaResult"></p>
+                <div id="agreement" hidden>
+                  <img
+                    width="152"
+                    height="152"
+                    id="diagram"
+                    alt="Overlap of bright regions in this scene"
+                  />
+                  <div>
+                    <p id="fractions"></p>
+                    <ul class="legend">
+                      <li>Both images</li>
+                      <li>Simulation only</li>
+                      <li>Sentinel only</li>
+                    </ul>
+                  </div>
+                </div>
+                <p class="note">
+                  A pixel counts as bright above 38% of the display range. Thin clouds can fall below
+                  this threshold and glare can exceed it. Overlap divides the area bright in both images
+                  by the area bright in either one.
+                </p>
+              </div>
+            </div>
+          </section>
+          <section>
+            <h2>What the satellites tell us</h2>
+            <p id="readout"></p>
+            <p>
+              Two GOES scans give a motion estimate. Cloud-top height helps correct the shift between
+              camera angles. A small neural network turns 11 bands and six cloud products into maps of
+              brightness, contrast and texture.
+            </p>
+            <p>
+              WebGL fills in smaller billows and gaps. A new seed changes those details while keeping the
+              large formations in place. The 3D view estimates cloud bases and density. Neither satellite
+              measures that full vertical profile.
+            </p>
+            <p>
+              Sentinel supplies training statistics and a visual reference. The renderer gets no Sentinel
+              pixels. Bright coastlines, glare and overlapping layers can still be mistaken for clouds.
+            </p>
+            <details>
+              <summary>Scene data and credits</summary>
+              <p id="provenance"></p>
+              <p>
+                GOES-18 imagery and retrievals from
+                <a href="https://registry.opendata.aws/noaa-goes/">NOAA</a>. Contains modified Copernicus
+                Sentinel data 2025, accessed via
+                <a href="https://registry.opendata.aws/sentinel-2-l2a-cogs/">Earth Search</a>. The visual
+                reference uses a fixed brightness stretch on L2A visible bands.
+              </p>
+              <a id="catalog">Open Sentinel scene metadata</a> ·
+              <a href="./samples/metrics.json" id="metricsLink">All measurements</a>
+            </details>
+          </section>
+        </div>
+      </section>
+      <noscript>This comparison requires JavaScript and WebGL 2.</noscript>
+    </main>
+    <dialog id="library" aria-label="Choose a scene">
+      <div class="top">
+        <h2>Scene library</h2>
+        <button class="round" id="close" aria-label="Close">
+          <svg viewBox="0 0 20 20"><path d="M4 4l12 12M4 16 16 4" /></svg>
+        </button>
+      </div>
+      <div class="group" id="filter" role="group" aria-label="Filter scenes">
+        <button value="all" aria-pressed="true">All 42</button><button value="test">Test 11</button
+        ><button value="dev">Validation 6</button><button value="train">Training 25</button>
+      </div>
+      <p>Sentinel-2C previews · 32 km across</p>
+      <div id="choices"></div>
+    </dialog>
+  </body>
+</html>

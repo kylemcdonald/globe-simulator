@@ -81,3 +81,8 @@ clock.addEventListener('change', () => {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && timer) stop(true)
 })
+
+// The separate satellite experiment is available when its local data has been prepared.
+fetch('../cloud-lab/samples/index.json', { method: 'HEAD' })
+  .then(response => { if (response.ok) document.getElementById('cloud-lab').hidden = false })
+  .catch(() => {})
