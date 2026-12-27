@@ -38,82 +38,33 @@ vec2 advect(vec2 p) {
 
 vec3 ocean(float brightness) {
     float blue=1.-smoothstep(.12,.49,brightness);
-    return max(vec3(.006),vec3(brightness)+vec3(-.033,-.005,.038)*blue);
+    return max(vec3(.006),vec3(brightness)+vec3(-.028,-.009,.037)*(.17+.83*blue));
 }
 
 // Reusable, trilinearly filtered, zero-centered noise with unit RMS.
 vec4 noise3(vec3 p) {
     return (texture(field,(p+seed)/64.)-.5)*6.365;
 }
-vec2 turn(vec2 p) { return mat2(.8,.6,-.6,.8)*p; }
-
-// Voronoi cells with rounded tops and narrow clefts, perturbed at a
-// smaller scale. Return a height field and a ridge field.
-vec2 cells(vec2 p, float octave) {
-    vec2 base=floor(p);
-    vec2 f=p-base;
-    vec2 first=vec2(5.);
-    for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++) {
-        vec2 d=vec2(i,j);
-        vec2 rnd=texture(field,(vec3(base+d,octave)+floor(seed)+.5)/64.).rg;
-        vec2 v=d+.1+.8*rnd-f;
-        float r=dot(v,v);
-        first=vec2(min(first.x,r),min(first.y,max(first.x,r)));
-    }
-    float ridge=first.y-first.x;
-    return vec2(clamp((.197-first.x)*7.,-3.,1.6),
-                .65-2.7*exp(-ridge*9.));
-}
-
-float textureField(vec2 p,vec4 state,vec4 layer,vec2 axis,float stepKm) {
-    float stretch=min(1.,length(axis));
-    float angle=.5*atan(axis.y,axis.x+.00001);
-    vec2 dir=vec2(cos(angle),sin(angle));
-    vec2 shortAxis=vec2(-dir.y,dir.x);
-    float anisotropy=1.-stretch*(.48+.4*layer.b);
-    float fine=smoothstep(.30,.68,state.b);
-    vec4 drift=noise3(vec3(turn(p)*1.32,11.));
-    vec2 q=p+.086*(dir*dot(dir,drift.xy)+shortAxis*dot(shortAxis,drift.xy)*anisotropy);
-    vec4 n=noise3(vec3(turn(q)*5.,31.));
-    vec4 n2=noise3(vec3(q*12.,16.));
-    q+=.027*n.xz+.012*n2.xy;
-    vec2 big=cells(turn(q)*1.36,41.);
-    vec2 small=cells(q*3.7,37.);
-    float cracks=(1.-smoothstep(.33,.48,state.a))*smoothstep(.2,.6,layer.a);
-    float large=.81*big.x+.32*big.y;
-    float medium=.62*small.x+.51*small.y;
-    float softened=mix(1.,.63,fine);
-    float z=drift.z*.64+softened*(.81*large+.52*medium);
-    z+=cracks*(big.y*.34+small.y*.12);
-    z+=softened*(.52*n.g+.35*n2.z);
-    // In thin, high cloud favor elongated, diffuse ripples over cells.
-    vec2 wind=dir*stretch*.21;
-    float streak=noise3(vec3(3.1*(q+wind),5.)).r+noise3(vec3(3.1*(q-wind),5.)).r;
-    z=mix(z,.79*drift.z+.41*streak+.46*n.g+.26*n2.z,.92*layer.b);
-    if(stepKm<.09) {
-        vec4 tiny=noise3(vec3(turn(q)*24.,53.));
-        z+=tiny.b*mix(.19,.33,fine)*(1.-smoothstep(.028,.09,stepKm));
-        q=turn(q+tiny.rg*.006);
-        z+=noise3(vec3(q*46.,21.)).a*mix(.12,.34,fine)*(1.-smoothstep(.014,.045,stepKm));
-        if(stepKm<.024)
-            z+=noise3(vec3(turn(q)*90.,37.)).g*mix(.075,.27,fine)*(1.-smoothstep(.007,.024,stepKm));
-    }
-    return z;
-}
+#include <detail>
 
 float luminance(vec2 p,float footprint,vec4 state,vec4 layer,out float v) {
     vec2 axis=lookup(2,p).xy*2.-1.;
-    v=textureField(p,state,layer,axis,footprint)*detail;
     float sigma=state.g*.20;
-    float lum=state.r + v*sigma*(1.01-.17*layer.b-.12*layer.a);
-    // Unresolved marine cumulus tends to be either dark water or a
-    // compact sunlit core. Collapse the intermediate tones near its edge.
-    float broken=smoothstep(.014,.068,sigma)*(1.-smoothstep(.57,.88,layer.a));
-    float sea=.145;
-    float condense=smoothstep(.215,.515,lum);
-    float core=.255+.74*lum;
-    lum=mix(lum,mix(sea,core,condense),detail*broken);
-    return clamp(lum,.13,.997);
+    float skew=(state.a-.5)*4.;
+    vec4 drift=noise3(vec3(p*.81,21.));
+    vec2 q=p+.034*drift.xy;
+    vec4 patches=pattern(q,footprint,seed.xy);
+    // Stretch optical streaks along the local structure tensor. Only the
+    // displacement is rotated, so changes in orientation never tear the image.
+    vec2 oriented=mat2(axis.x,axis.y,axis.y,-axis.x)*drift.zw;
+    float ribbons=noise3(vec3(p*2.5+.38*oriented,15.)).g;
+    v=weatherDetail(patches,state.r,sigma,layer.b,skew,layer.a);
+    v=mix(v,ribbons,layer.b*.27)+.16*drift.z;
+    float water=(1.-smoothstep(-.46,.11,skew))*(1.-layer.b);
+    float cells=clefts(p+.074*drift.xy+.046*patches.rb,footprint,seed.zx);
+    v=mix(v,.78*v+1.05*cells,water);
+    v*=detail;
+    return cloudLight(state.r,sigma,layer.b,layer.a,v,detail);
 }
 
 // Both views use the same optical depth, top altitude, thickness and albedo.
@@ -124,8 +75,16 @@ vec4 cloud(vec2 p,float footprint) {
     float lum=luminance(p,footprint,state,layer,v);
     // Subtract drift in the random field at the scale resolved by ABI.
     vec2 t=p/40.+.5;
-    float bias=textureLod(residual,t,4.15).r-128./255.;
-    lum=clamp(lum-1.86*bias,.127,.997);
+    vec4 moments=textureLod(residual,t,4.28);
+    float bias=moments.r-128./255.;
+    float rms=sqrt(max(.001,moments.w-moments.b*moments.b))*.57;
+    float gain=clamp((state.g*.2*1.22+.009)/(rms+.009),.64,1.22);
+    float bright=state.r;
+    float sharpen=smoothstep(.20,.36,state.g);
+    bright+=detail*.058*sharpen*(bright-.38);
+    float highContrast=smoothstep(.015,.05,state.g*.2);
+    lum=bright+(lum-state.r-1.80*bias)*mix(1.,gain,detail*(.15+.59*highContrast));
+    lum=clamp(lum,.127,.997);
     float ice=layer.b;
     float thick=layer.g;
     float cover=layer.a;
@@ -150,11 +109,15 @@ vec3 overhead(vec2 p) {
     // Bright rims on the sunward side of water clouds.
     vec2 slope=vec2(dFdx(c.y),-dFdy(c.y))/pixelKm;
     float side=dot(normalize(vec3(-slope,1.)).xy,light.xy);
-    y+=detail*.051*side*smoothstep(.17,.55,y)*(1.-lookup(1,p).b);
+    y+=detail*.021*side*smoothstep(.17,.55,y)*(1.-lookup(1,p).b);
     // A soft detached shadow. The displacement follows the Sun and top height.
     vec2 offset=light.xy/max(.25,light.z)*min(8.,c.y);
     float upSun=smoothstep(.24,.73,textureLod(residual,(p+offset)/40.+.5,1.7).g);
-    y-=detail*.059*upSun*(1.-smoothstep(.15,.42,y));
+    y-=detail*.063*upSun*(1.-smoothstep(.15,.42,y));
+    // Residual marine surface grain and sensor-scale variation.
+    float scale=1.-smoothstep(.012,.057,pixelKm);
+    float grain=noise3(vec3(p*vec2(45.,68.),49.)).x;
+    y+=detail*.007*scale*grain*(1.-smoothstep(.21,.57,y));
     return ocean(y);
 }
 
@@ -204,7 +167,8 @@ void main() {
         vec4 state=lookup(0,p);
         float v;
         float diff=luminance(p,.01,state,lookup(1,p),v)-state.r;
-        color=vec4(128./255.+.5*diff,state.r+diff,0.,1.);
+        float z=clamp(.5+1.6*diff,.01,.99);
+        color=vec4(128./255.+.5*diff,state.r+diff,z,z*z);
     } else if(pass==1) {
         vec4 a=lookup(2,p), b=lookup(3,p), c=lookup(1,p);
         float x=sqrt(a.b);

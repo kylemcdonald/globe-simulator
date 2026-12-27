@@ -1,3 +1,4 @@
+import { detailField, source } from './detail.js'
 // Everything passed to this renderer is a coarse ABI field, camera geometry or a seed.
 // The reference is a separate HTML image and is never uploaded to WebGL.
 const vertex = `#version 300 es
@@ -21,8 +22,7 @@ export async function renderer(canvas) {
     gl.attachShader(program, shader)
   }
   attach(gl.VERTEX_SHADER, vertex)
-  const src = await fetch(new URL('clouds.frag', import.meta.url))
-  attach(gl.FRAGMENT_SHADER, await src.text())
+  attach(gl.FRAGMENT_SHADER, await source(new URL('clouds.frag', import.meta.url)))
   gl.linkProgram(program)
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program))
   gl.useProgram(program)
@@ -76,7 +76,7 @@ export async function renderer(canvas) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, null)
   const correctionSize = 1280
   const field = texture('residual', 3, gl.TEXTURE_2D, gl.CLAMP_TO_EDGE)
-  gl.texStorage2D(gl.TEXTURE_2D, 6, gl.RG8, correctionSize, correctionSize)
+  gl.texStorage2D(gl.TEXTURE_2D, 6, gl.RGBA8, correctionSize, correctionSize)
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
   const biasBuffer = gl.createFramebuffer()
   gl.bindFramebuffer(gl.FRAMEBUFFER, biasBuffer)
@@ -84,6 +84,7 @@ export async function renderer(canvas) {
   if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE)
     throw Error('Incomplete bias correction buffer')
   gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+  await detailField(gl, program, 4)
   let corrected = '',
     baked = ''
   function set(scene, bytes) {
