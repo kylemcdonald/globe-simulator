@@ -77,7 +77,7 @@ def measure(page):
         await engine.prepare(s)
         canvas.width=1200
         canvas.height=Math.round(canvas.width/s.aspect)
-        engine.render(s,s.camera,{},2)
+        engine.render(s,s.camera)
         if(engine.gl.getError())throw Error('GL draw failed')
         return [s.id,canvas.toDataURL('image/png').split(',')[1]]
       }

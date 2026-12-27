@@ -83,7 +83,7 @@ export async function createRenderer(canvas, progress = () => {}) {
     return tex
   }
   async function volume() {
-    const b = await image('assets/noise.png')
+    const b = await image('assets/noise.png?v=2')
     const c = document.createElement('canvas')
     c.width = 1024
     c.height = 2048
@@ -91,14 +91,18 @@ export async function createRenderer(canvas, progress = () => {}) {
     ctx.drawImage(b, 0, 0)
     b.close()
     const { data } = ctx.getImageData(0, 0, 1024, 2048)
-    const vol = new Uint8Array(128 ** 3)
+    const vol = new Uint8Array(128 ** 3 * 4)
     for (let z = 0; z < 128; z++)
       for (let y = 0; y < 128; y++)
-        for (let x = 0; x < 128; x++)
-          vol[(z * 128 + y) * 128 + x] = data[((z >> 3) * 128 * 1024 + y * 1024 + (z & 7) * 128 + x) * 4]
+        for (let x = 0; x < 128; x++) {
+          const index = ((z >> 3) * 128 * 1024 + y * 1024 + (z & 7) * 128 + x) * 4
+          const dest = ((z * 128 + y) * 128 + x) * 4
+          for (let channel = 0; channel < 4; channel++) vol[dest + channel] = data[index + channel]
+        }
     const tex = gl.createTexture()
-    setup(gl.TEXTURE_3D, tex, true, false)
-    gl.texImage3D(gl.TEXTURE_3D, 0, gl.R8, 128, 128, 128, 0, gl.RED, gl.UNSIGNED_BYTE, vol)
+    setup(gl.TEXTURE_3D, tex, true, true)
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, 128, 128, 128, 0, gl.RGBA, gl.UNSIGNED_BYTE, vol)
+    gl.generateMipmap(gl.TEXTURE_3D)
     return tex
   }
   function asset(name, promise) {
@@ -145,7 +149,7 @@ export async function createRenderer(canvas, progress = () => {}) {
   }
   function prepare(s, region = s.region) {
     return Promise.all([
-      s.field && cached('weather/' + s.id + '.webp'),
+      s.field && cached('weather/' + s.id + '.webp?v=2'),
       region && cached('assets/' + region + '.webp'),
     ])
   }
@@ -187,14 +191,14 @@ export async function createRenderer(canvas, progress = () => {}) {
         controller.abort()
       })
   }
-  function render(s, cam, opts = {}, q = 2, region = regionAt(s, cam)) {
+  function render(s, cam, opts = {}, region = regionAt(s, cam)) {
     const { width: w, height: h } = canvas
     const { axes, eye } = pose(cam)
     const base = pose(s.camera)
     maps.tile = textures.get('assets/' + region + '.webp')?.tex
     const streamed = !region && loaded && opts.explore && cam[2] < 3500
     if (streamed) maps.tile = loaded.tex
-    maps.field = textures.get('weather/' + s.id + '.webp')?.tex
+    maps.field = textures.get('weather/' + s.id + '.webp?v=2')?.tex
     for (const [path, record] of textures) {
       if (textures.size <= 4) break
       if (record.tex && record.tex !== maps.tile && record.tex !== maps.field) {
@@ -224,7 +228,6 @@ export async function createRenderer(canvas, progress = () => {}) {
       loc.rect,
       streamed ? [loaded.x, loaded.y, loaded.tiles, 4] : bounds[region] || [0, 0, 1, 1],
     )
-    gl.uniform1i(loc.quality, q)
     const [ev, air, width, spec, sat] = s.film
     const distance = clamp((cam[2] - 480) / 4000, 0, 1)
     gl.uniform3fv(
@@ -236,6 +239,7 @@ export async function createRenderer(canvas, progress = () => {}) {
       controls: maps.field ? (opts.guidance ?? 1) : 0,
       detail: streamed ? 2 : maps.tile ? 1 : 0,
       altitude: cam[2],
+      depth,
       exposure: (opts.exposure ?? 0) + ev * (1 - distance),
       haze: air * (opts.haze ?? 1),
       amount: opts.clouds ?? 1,

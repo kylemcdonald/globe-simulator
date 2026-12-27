@@ -47,22 +47,26 @@ def compile_image(file):
     if frame in (421839, 394498, 862232, 1000000):
         cov = mask * (0.32 + 0.7 * smooth(red, 0.22, 0.90))
         if frame == 421839:
-            cov *= 1 - smooth(x + y, 1.41, 1.5)
+            # The station mask cuts a rectangular notch in a bright cloud.
+            clear = smooth(x, 0.62, 0.68) * smooth(y, 0.59, 0.65)
+            cov = np.maximum(cov, clear * smooth(red, 0.64, 0.95))
+            # Discard the payload in the lower corner with a soft irregular
+            # transition from the neighboring cloud reflectance.
+            cov *= 1 - smooth(x + y + 0.14 * blur(detail, 3), 1.32, 1.49)
             cov *= 1 - smooth(0.09 - np.hypot(x - 0.25, y - 0.75), 0, 0.045)
-            cov *= smooth(red, 0.44, 0.83)
+            cov *= smooth(red, 0.39, 0.88) * (0.54 + 0.36 * smooth(detail, -0.16, 0.28))
+            cov = 0.74 * cov + 0.26 * blur(cov, 6)
+        if frame == 1000000:
+            cov = (0.83 * cov + 0.17 * blur(cov, 4)) * (0.70 + 0.32 * smooth(detail, -0.02, 0.21))
         if frame == 394498:
             cov *= 0.48 + 0.52 * smooth(detail, -0.17, 0.1)
     if frame == 769023:
         cov = smooth(red, 0.15, 0.89) * 0.77 + mask * 0.14
     if frame == 617674:
-        cov = smooth(red, 0.23, 0.82) * 0.60 + mask * 0.22 + smooth(detail, 0.06, 0.25) * 0.25
-        cov *= smooth(x, 0.19, 0.23) * smooth(1 - y, 0, 0.08)
-        # Exclude station hardware before extending neighboring weather statistics.
-        edge = int(w * 0.25)
-        patch = np.roll(cov[:, -edge:], int(0.07 * h), axis=0)
-        cov[:, :edge] = patch * 0.66 * (1 - smooth(x[:, :edge], 0.19, 0.25)) + cov[
-            :, :edge
-        ] * smooth(x[:, :edge], 0.19, 0.25)
+        # Keep the dim, smooth anvil separate from the bright rising cores.
+        visible = smooth(x + 0.064 * (1 - y), 0.135, 0.265) * smooth(1 - y, 0, 0.08)
+        cov = smooth(red, 0.33, 0.92) * 0.38 + mask * 0.075 + smooth(detail, 0.018, 0.235) * 0.43
+        cov = visible * cov + 0.083 * (1 - visible)
     if frame == 862085:
         # Isolate near-neutral cloud from desert and sea.
         cov = (
@@ -87,16 +91,14 @@ def compile_image(file):
         cov += smooth(detail, 0.05, 0.3) * 0.46
     if frame == 742575:
         cov = smooth(detail, 0.018, 0.195) * 0.99 + smooth(red, 0.48, 0.98) * 0.27 + 0.018
-        span = w - int(0.974 * w)
-        cov[:, -span:] = cov[:, -2 * span : -span][:, ::-1]
+        cov = 0.03 + (cov - 0.03) * (1 - smooth(x, 0.966, 0.978))
     if frame == 838362:
         cov = smooth(detail, -0.06, 0.115) * 0.54 + 0.17
         # Reject sky and stray light around the optical axis.
-        cov = np.where(
-            (abs(x - 0.5) < 0.10) | (y < 0.4) | (y > 0.75), np.roll(cov, w // 4, axis=1), cov
-        )
-        cov[: int(h * 0.40)] = 0.35
-        cov[int(h * 0.75) :] = 0.26
+        weight = smooth(abs(x - 0.50), 0.06, 0.14)
+        cov = 0.32 + weight * (cov - 0.32)
+        cov = 0.35 + smooth(y, 0.39, 0.48) * (cov - 0.35)
+        cov = 0.26 + (1 - smooth(y, 0.68, 0.77)) * (cov - 0.26)
     # R local fractional coverage, G neighborhood, B cell development potential.
     cov = np.float32(np.clip(cov, 0, 1))
     neighborhood = blur(cov, 4.8)
@@ -105,9 +107,11 @@ def compile_image(file):
     )
     cells = smooth(regional, 0.045, 0.51)
     if frame == 617674:
-        cells = np.clip(cells + smooth(neighborhood, 0.28, 0.79) * 0.4, 0, 1)
+        outflow = smooth(red, 0.34, 0.84) * visible * smooth(y, 0.16, 0.35)
+        cells = np.clip(blur(outflow, 9) * 1.64 + 0.28 * smooth(regional, 0.12, 0.42), 0, 1)
     if frame == 742575:
         cores = blur(cv2.dilate(np.float32(smooth(detail, 0.08, 0.3)), np.ones((7, 7), "uint8")), 9)
+        cores *= 1 - smooth(x, 0.956, 0.977)
         cells = np.clip(cores * 1.47 + regional * 0.34, 0, 1)
         neighborhood = np.maximum(neighborhood, cores * 0.76)
         cov = np.maximum(cov, cores * 0.68)
@@ -116,19 +120,39 @@ def compile_image(file):
 
 
 def noise():
-    # Periodic 3D fractal for erosion and smaller cloud lobes. One depth slice per row of tiles.
+    """Pack independent flow components and cellular ridges into one 3D lookup."""
     from scipy.ndimage import zoom
+    from scipy.spatial import cKDTree
 
     rng = np.random.default_rng(72)
     n = 128
-    fbm = np.zeros((n, n, n), "float32")
-    for size, weight in [(4, 1.0), (8, 0.56), (16, 0.36), (32, 0.24), (64, 0.17), (128, 0.095)]:
-        grid = rng.standard_normal((size,) * 3, dtype="float32")
-        fbm += weight * zoom(grid, n / size, mode="grid-wrap", grid_mode=True, order=3)
-    fbm = np.uint8(np.clip(128 + fbm * (49 / fbm.std()), 0, 255))
-    Image.fromarray(fbm.reshape((16, 8, n, n)).transpose(0, 2, 1, 3).reshape((16 * n, 8 * n))).save(
-        "app/assets/noise.png"
-    )
+
+    def fractal():
+        a = np.zeros((n,) * 3, "float32")
+        for size, weight in [(4, 1), (8, 0.56), (16, 0.36), (32, 0.24), (64, 0.17), (128, 0.095)]:
+            grid = rng.standard_normal((size,) * 3, dtype="float32")
+            a += weight * zoom(grid, n / size, mode="grid-wrap", grid_mode=True, order=3)
+        return a
+
+    def cells(size):
+        # Difference of distances to the two closest centers. Narrow valleys
+        # survive at lobe boundaries where a smooth fractal would merge them.
+        tree = cKDTree(rng.random((size**3, 3)), boxsize=1)
+        out = np.empty((n,) * 3, "float32")
+        for i in range(0, n, 8):
+            xyz = np.mgrid[i : i + 8, :n, :n].reshape(3, -1).T / n
+            a, b = tree.query(xyz, k=2, workers=6)[0].T
+            out[i : i + 8] = np.sqrt((b - a) * size).reshape(8, n, n)
+        return out
+
+    def normalize(a):
+        return np.uint8(np.clip(128 + (a - a.mean()) * (49 / a.std()), 0, 255))
+
+    flow = [fractal(), fractal()]
+    ridges = cells(6) + 0.54 * cells(13) + 0.28 * cells(25)
+    volume = np.stack([normalize(a) for a in [*flow, ridges]], axis=-1)
+    packed = volume.reshape(16, 8, n, n, 3).transpose(0, 2, 1, 3, 4).reshape(16 * n, 8 * n, 3)
+    Image.fromarray(packed).save("app/assets/noise.png")
 
 
 if __name__ == "__main__":

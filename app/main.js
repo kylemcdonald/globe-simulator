@@ -36,7 +36,6 @@ let playing = false,
   lastTime = 0,
   sequence = 0,
   redraw = false,
-  idleTimer,
   loadingRegion = ''
 let opts = {},
   tileTimer
@@ -91,14 +90,14 @@ function updateControls() {
     if (key === 'tilt')
       el.max = Math.min(max, (Math.asin(6371 / (6371 + camera.at[2])) * 180) / Math.PI + 6)
     el.value = v
-    el.closest('.control').hidden = key === 'depth' && camera.at[2] >= 1350
+    el.closest('.control').hidden = key === 'depth' && camera.at[2] >= 4000
     el.style.setProperty(
       '--track',
       ((v - Number(el.min)) / (Number(el.max) - Number(el.min))) * 100 + '%',
     )
     el.previousElementSibling.value = (unit === '%' ? Math.round(100 * v) : +v.toFixed(2)) + unit
   }
-  $('observed').closest('label').hidden = !scene.field || camera.at[2] >= 1350
+  $('observed').closest('label').hidden = !scene.field || camera.at[2] >= 4000
   $('observed').checked = opts.guidance !== 0
 }
 function updateCaption() {
@@ -137,7 +136,7 @@ function updateCaption() {
         : '')
   updateControls()
 }
-function draw(q = 2, output = false) {
+function draw(output = false) {
   if (!engine) return
   const w = innerWidth,
     h = innerHeight
@@ -146,23 +145,12 @@ function draw(q = 2, output = false) {
     loadingRegion = region
     engine
       .prepare(scene, region)
-      .then(() => requestDraw(false))
+      .then(() => requestDraw())
       .catch(fail)
   }
   const mobile = matchMedia('(pointer: coarse)').matches
-  let pixels = output
-    ? 4200000
-    : q === 0
-      ? camera.at[2] > 1350
-        ? 920000
-        : 340000
-      : mobile
-        ? 1300000
-        : 2500000
-  if (engine.software && !output) {
-    pixels = q === 0 ? 86000 : camera.at[2] > 1350 ? 1280000 : 650000
-    q = Math.min(q, 1)
-  }
+  // A device has a single interactive resolution and light integration path.
+  const pixels = output ? 4200000 : engine.software ? 650000 : mobile ? 1500000 : 3200000
   const scale = Math.min(Math.max(output ? 1.6 : 1, devicePixelRatio), Math.sqrt(pixels / (w * h)))
   const width = Math.round(w * scale),
     height = Math.round(h * scale)
@@ -190,20 +178,16 @@ function draw(q = 2, output = false) {
     (camera.zoom !== 0 || camera.at[0] !== camera.base[0] || camera.at[1] !== camera.base[1])
   clearTimeout(tileTimer)
   if (!explore) engine.stream(null)
-  else if (q !== 0)
-    tileTimer = setTimeout(() => engine.stream(camera.at, view.sensor, () => requestDraw(false)), 370)
-  engine.render(scene, camera.at, { ...opts, ...view, explore }, q, region)
+  else tileTimer = setTimeout(() => engine.stream(camera.at, view.sensor, () => requestDraw()), 370)
+  engine.render(scene, camera.at, { ...opts, ...view, explore }, region)
   $('height').querySelector('span').textContent =
     Math.round(camera.at[2]).toLocaleString('en-US') + ' km'
 }
-function requestDraw(moving = true) {
-  clearTimeout(tileTimer)
-  clearTimeout(idleTimer)
-  if (moving) idleTimer = setTimeout(() => requestDraw(false), 150)
-  if (redraw) cancelAnimationFrame(redraw)
+function requestDraw() {
+  if (redraw) return
   redraw = requestAnimationFrame(() => {
     redraw = false
-    draw(moving ? 0 : 2)
+    draw()
   })
 }
 function setCompare(value) {
@@ -215,7 +199,7 @@ function setCompare(value) {
     $('wipe').value = 500
     $('wipe').oninput()
     updateControls()
-    requestDraw(false)
+    requestDraw()
   }
   if (!value) {
     showDifference(false)
@@ -242,14 +226,14 @@ function setPlaying(value) {
   icon($('play'), value ? 'pause' : 'play')
   $('play').querySelector('span').textContent = value ? 'Pause demo' : 'Play demo'
   $('play').setAttribute('aria-label', value ? 'Pause demo' : 'Play demo')
-  if (!value) requestDraw(false)
+  if (!value) requestDraw()
 }
 function reset() {
   pauseForInput()
   setCompare(false)
   camera = new Camera(scene)
   updateControls()
-  requestDraw(false)
+  requestDraw()
 }
 function pauseForInput() {
   if (playing) setPlaying(false)
@@ -373,7 +357,7 @@ $('difference').onclick = () => showDifference(!$('viewer').classList.contains('
 $('wipe').oninput = () => $('viewer').style.setProperty('--wipe', $('wipe').value / 10 + '%')
 $('observed').onchange = () => {
   opts.guidance = +$('observed').checked
-  requestDraw(false)
+  requestDraw()
 }
 $('adjust').onclick = () => editor($('editor').hidden)
 $('close').onclick = () => editor(false)
@@ -389,14 +373,14 @@ $('restore').onclick = () => {
   reset()
 }
 $('save').onclick = () => {
-  draw(2, true)
+  draw(true)
   canvas.toBlob((blob) => {
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)
     a.download = 'orbital-' + (scene.id || 'earth') + '.png'
     a.click()
     setTimeout(() => URL.revokeObjectURL(a.href), 10000)
-    requestDraw(false)
+    requestDraw()
   })
 }
 $('full').hidden = !document.fullscreenEnabled
