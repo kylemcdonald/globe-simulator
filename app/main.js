@@ -234,7 +234,7 @@ function setCompare(value) {
   value = !!value && !!scene.id
   if (value) {
     setPlaying(false)
-    camera.open(scene)
+    open()
     $('original').src = 'photos/' + scene.id + '.jpg'
     $('wipe').value = 500
     $('wipe').oninput()
@@ -311,6 +311,7 @@ function depart(from = present(), arrive = () => {}) {
   free = astray = false
   travel = { ...plan(from, to), start: performance.now(), arrive }
   advance(travel.start)
+  updateControls()
 }
 function advance(now) {
   const k = (now - travel.start) / travel.duration

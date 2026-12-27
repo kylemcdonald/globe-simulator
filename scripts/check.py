@@ -31,6 +31,8 @@ def interactions(page):
     page.wait_for_timeout(280)
     assert page.evaluate(size) == initial
     assert before != page.locator("canvas").screenshot()
+    # A drag clears the screen. The edge brings the controls back.
+    page.mouse.move(600, 790)
     page.click("#in")
     page.wait_for_timeout(250)
     assert "18,900" not in page.locator("#height").inner_text()
@@ -46,16 +48,62 @@ def interactions(page):
     page.click("#restore")
     assert page.locator("#clouds").input_value() == "1"
     page.keyboard.press("Escape")
+    travel(page)
+    quiet(page)
     page.click("#play")
     assert page.locator("#play").get_attribute("aria-label") == "Pause demo"
     descent(page)
 
+
+# The text of the footer can be read while the footer is hidden.
+KM = "parseFloat(document.querySelector('#height').textContent.replace(',', ''))"
+
+
+def travel(page):
+    """A view is reached by flight, without a cut, and a drag on the way stops the flight."""
+    page.click("#strip button:nth-child(2)")
+    page.wait_for_function(f"Math.abs({KM} - 426) < 2", timeout=20000)
+    page.evaluate(
+        "()=>{window.path=[];const f=()=>{path.push(document.querySelector('#position').textContent"
+        ".match(/[\\d.]+° [NSEW]/g).map(s=>parseFloat(s)*(/[SW]/.test(s)?-1:1)));requestAnimationFrame(f)};f()}"
+    )
+    page.click("#strip button:nth-child(3)")
+    page.wait_for_function(f"{KM} > 1000", timeout=20000)
+    page.wait_for_function(f"Math.abs({KM} - 421) < 2", timeout=20000)
+    path = np.radians(np.array(page.evaluate("path")))
+    lat, lon = path.T
+    n = np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], 1)
+    steps = np.degrees(np.arccos(np.clip((n[1:] * n[:-1]).sum(1), -1, 1)))
+    whole = np.degrees(np.arccos(n[0] @ n[-1]))
+    assert (steps > 0.01).sum() > 10 and steps.sum() < whole * 1.05, (whole, steps.sum())
+    page.click("#strip button:nth-child(4)")
+    page.wait_for_function(f"{KM} > 1500", timeout=20000)
+    page.mouse.move(600, 400)
+    page.mouse.down()
+    page.mouse.move(640, 410, steps=4)
+    page.mouse.up()
+    page.wait_for_timeout(1500)
+    here = page.evaluate(KM)
+    page.wait_for_timeout(600)
+    assert page.evaluate(KM) == here > 1000
+
+
+def quiet(page):
+    """Dragging hides the controls. They return at the edge of the screen."""
+    shown = "() => +getComputedStyle(document.querySelector('footer')).opacity"
+    page.mouse.move(600, 300)
+    page.wait_for_timeout(600)
+    assert page.evaluate(shown) == 0
+    page.mouse.move(600, 790)
+    page.wait_for_timeout(600)
+    assert page.evaluate(shown) == 1
 
 def descent(page):
     """Fly, scrub, leave the path and return to it, then confirm that the photo views still draw."""
     page.click("#strip button:last-child")
     page.wait_for_selector("#strip button:last-child[aria-current]", timeout=60000)
     height = page.locator("#height")
+    page.wait_for_function("document.querySelector('#play').ariaLabel === 'Pause descent'", timeout=20000)
     page.wait_for_function("parseFloat(document.querySelector('#height').innerText) < 480")
     km = "parseFloat(document.querySelector('#height').innerText)"
     page.mouse.move(600, 500)
@@ -85,6 +133,14 @@ def rgb(path):
     a = cv2.imread(str(path))
     assert a is not None and np.std(a) > 5, path
     return cv2.resize(a, (480, 300), interpolation=cv2.INTER_AREA)[:, :, ::-1].astype(float)
+
+
+def exposed(i, path):
+    """The camera meters every view by itself. Only the Sun and its glare may burn out."""
+    a = cv2.imread(str(path)).min(axis=2)
+    burnt = (a > 250).mean()
+    print(i, f"burnt out {100 * burnt:.2f}%", flush=True)
+    assert burnt < 0.02, (i, burnt)
 
 
 def compare(i, path):
@@ -131,6 +187,7 @@ def measure(page):
             i, data = page.evaluate("(n)=>window.captureFrame(n)", n)
             path = OUT / f"{i}.png"
             path.write_bytes(base64.b64decode(data))
+            exposed(i, path)
             if i:
                 row = compare(i, path)
                 print(*row, flush=True)
@@ -157,10 +214,29 @@ def launch(pw, args):
         ]
     browser = pw.chromium.launch(executable_path=args.browser, args=flags)
     page = browser.new_page(viewport={"width": 1200, "height": 800})
+    page.set_default_timeout(12000)
     if args.vulkan:
         # Wait for Chromium's GPU process to finish switching backends.
         page.wait_for_timeout(500)
     return browser, page
+
+
+def harness(page, url, ready, body):
+    """Open the app with another main module. Return once the expression `ready` holds."""
+    lost = []
+    page.on("pageerror", lambda e: lost.append(str(e)))
+    page.route("**/main.js", lambda r: r.fulfill(content_type="text/javascript", body=body))
+    page.goto(url)
+    for _ in range(200):
+        if any("context lost" in e for e in lost):
+            # Headless Chromium sometimes restarts its GPU process while opening.
+            lost.clear()
+            page.reload()
+        assert not lost, lost
+        if page.evaluate(ready):
+            return
+        page.wait_for_timeout(100)
+    raise TimeoutError(ready)
 
 
 def main():

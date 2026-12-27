@@ -372,21 +372,29 @@ void main(){
   }
 }`
 
-// Highest cloud in each block of the field, then widened by the reach of the billows.
+// Limits of the cloud in each block of the field, widened by the reach of the billows: top
+// of anything, top of low cloud, bottom of the free slab, and lowest base. Rays stride
+// through the clear air above, between and below.
 export const peak = `
-uniform sampler2DArray rawMap;
+uniform sampler2DArray rawMap,weatherMap;
 uniform float layer,axis;
 out vec4 frag;
+float reachOf(float size){return 1.53*min(1.25,.36*size)+1.83*min(.34,.26*size)+2.4*min(.11,.13*size);}
 void main(){
   ivec2 p=ivec2(gl_FragCoord.xy);
-  float best=-1.;
+  vec4 best=vec4(-1.,-1.,50.,50.);
   if(axis<.5){
     int n=textureSize(rawMap,0).x/256;
-    for(int j=0;j<n;j++)for(int i=0;i<n;i++){vec4 c=texelFetch(rawMap,ivec3(p*n+ivec2(i,j),0),0);best=max(best,max(c.x,c.y));}
-    if(best>0.){
-      float size=best-LOWEST;
-      best+=1.53*min(1.25,.36*size)+1.83*min(.34,.26*size)+2.4*min(.11,.13*size);
+    for(int j=0;j<n;j++)for(int i=0;i<n;i++){
+      vec4 c=texelFetch(rawMap,ivec3(p*n+ivec2(i,j),0),0);
+      best.y=max(best.y,c.x);
+      if(c.y>0.){best.x=max(best.x,c.y);best.z=min(best.z,-c.z);}
     }
+    // The base varies slowly. Its map is coarser than a block or close to it.
+    best.w=textureLod(weatherMap,vec3((vec2(p)+.5)/256.,1.),2.).a-.06;
+    if(best.y>0.)best.y+=reachOf(best.y-LOWEST);
+    if(best.x>0.){float e=reachOf(best.x-best.z);best.x+=e;best.z-=e;}
+    best.x=max(best.x,best.y);
   }else{
     // Rolled billows shift the lookup by up to 1.2 km.
     float cell=levels[int(layer)].z/256.;
@@ -394,15 +402,42 @@ void main(){
     ivec2 d=axis<1.5?ivec2(1,0):ivec2(0,1);
     for(int i=-16;i<=16;i++)if(abs(i)<=reach){
       ivec2 q=p+d*i;
-      if(all(greaterThanEqual(q,ivec2(0)))&&all(lessThan(q,ivec2(256))))best=max(best,texelFetch(peakMap,ivec3(q,0),0).x);
+      if(all(greaterThanEqual(q,ivec2(0)))&&all(lessThan(q,ivec2(256)))){
+        vec4 c=texelFetch(peakMap,ivec3(q,0),0);
+        best=vec4(max(best.xy,c.xy),min(best.zw,c.zw));
+      }
     }
   }
-  frag=vec4(best,0.,0.,1.);
+  frag=best;
+}`
+
+// Distance from empty air to the nearest cloud in the map, in cells of 1/512 of its width.
+// The edge of the map counts as cloud, since nothing is known beyond it.
+export const clear = `
+uniform sampler2DArray rawMap,clearMap;
+uniform float axis;
+out vec4 frag;
+void main(){
+  ivec2 p=ivec2(gl_FragCoord.xy);
+  float best=axis<.5?0.:20.;
+  if(axis<.5){
+    int n=textureSize(rawMap,0).x/512;best=20.;
+    for(int j=0;j<n;j++)for(int i=0;i<n;i++){
+      vec4 c=texelFetch(rawMap,ivec3(p*n+ivec2(i,j),0),0);
+      if(c.x>0.||c.y>0.)best=0.;
+    }
+  }else for(int i=-19;i<=19;i++){
+    ivec2 q=p+(axis<1.5?ivec2(i,0):ivec2(0,i));
+    bool within=all(greaterThanEqual(q,ivec2(0)))&&all(lessThan(q,ivec2(512)));
+    best=min(best,length(vec2(i,within?texelFetch(clearMap,ivec3(q,0),0).x:0.)));
+  }
+  frag=vec4(best);
 }`
 
 // Slope of the cloud tops, used to turn height differences into distances.
+// Empty columns hold their distance from the nearest cloud below the usual -30.
 export const slope = `
-uniform sampler2DArray rawMap;
+uniform sampler2DArray rawMap,clearMap;
 uniform float layer;
 layout(location=0) out vec4 frag;
 void main(){
@@ -413,6 +448,10 @@ void main(){
   vec2 g=s*vec2(at(2,0)+at(1,0)-at(-1,0)-at(-2,0),at(0,2)+at(0,1)-at(0,-1)-at(0,-2))/(6.*w.w);
   // Steep walls still count as solid, or they would dissolve into shreds.
   frag=vec4(c.x-MIDDLE,max(.34,1./sqrt(1.+dot(g,g))),c.y-MIDDLE,c.z);
+  if(c.x<=0.&&c.y<=0.){
+    float away=texelFetch(clearMap,ivec3(p.xy*512/(m+1),0),0).x;
+    frag.z-=max(0.,away-1.5)*w.z/512.;
+  }
 }`
 
 // Thin cloud: optical depth of the ice, and of low cloud too small to draw at this
@@ -483,7 +522,9 @@ void main(){
   frag=vec4(ice,1.-(1.-cover)*(1.-middle*.93),height,u.a);
 }`
 
-// Lowest sunlit altitude above each point. Every pass doubles the distance searched.
+// Shadows above each point. Every pass doubles the distance searched. Clouds that stand on
+// their base darken everything up to the altitude in x, cast from the distance in y. Clouds
+// that float, such as anvils and middle cloud, darken only the band from w up to z.
 export const shade = `
 uniform sampler2DArray previous,veilMap;
 uniform float layer,stride,first,final,reach;
@@ -501,17 +542,32 @@ float rise(vec2 m,float d){
 // Haze refills the shadows of distant banks once the viewer is among the clouds.
 // The loss depends on distance alone, so near clouds keep their own shadows.
 float loss(float d){return 14.*smoothstep(.45*reach,reach,d);}
-vec2 shift(vec2 m,vec2 s,float d){return vec2(s.x-rise(m,d)-loss(s.y+d)+loss(s.y),s.y+d);}
+const vec2 NONE=vec2(-1.,30.);
+vec4 shift(vec2 m,vec4 s,float d){
+  float r=rise(m,d);vec2 band=s.zw-r;
+  // The fall of the band tells how far it has come.
+  float gone=max(0.,10.-s.z)*d/max(r,1.e-3);
+  band.x-=loss(gone+d)-loss(gone);
+  return vec4(s.x-r-loss(s.y+d)+loss(s.y),s.y+d,band.x>0.&&band.x>band.y?band:NONE);
+}
 // Keep the higher shadow. Its distance blends while two occluders trade places,
 // so the penumbra and the haze never jump as the Sun moves.
-vec2 farther(vec2 a,vec2 b){return vec2(max(a.x,b.x),mix(a.y,b.y,smoothstep(-.7,.7,b.x-a.x)));}
+vec4 farther(vec4 a,vec4 b){return vec4(max(a.x,b.x),mix(a.y,b.y,smoothstep(-.7,.7,b.x-a.x)),max(a.z,b.z),min(a.w,b.w));}
 void main(){
   vec4 w=levels[int(layer)];
   float n=float(textureSize(previous,0).x);
   vec2 uv=gl_FragCoord.xy/n,m=w.xy+(uv-.5)*w.z;
-  if(first>.5){vec4 f=textureLod(fieldMap,vec3(uv,layers[int(layer)]),0.);// Shallow, translucent cloud casts no hard shadow.
-    float top=max(f.x,f.z)+MIDDLE,base=textureLod(veilMap,vec3(uv,layers[int(layer)]),0.).w;frag=vec4(mix(-1.,top,smoothstep(.06,.4,top-base)),0.,0.,1.);return;}
-  vec2 here=texelFetch(previous,ivec3(gl_FragCoord.xy,layers[int(layer)]),0).xy;
+  if(first>.5){
+    // Shallow, translucent cloud casts no hard shadow.
+    vec4 f=textureLod(fieldMap,vec3(uv,layers[int(layer)]),0.);
+    
+    float base=textureLod(veilMap,vec3(uv,layers[int(layer)]),0.).w;vec2 top=f.xz+MIDDLE;
+    vec2 k=smoothstep(.06,.4,vec2(top.x-base,top.y+f.w));
+    // An updraft reaches into its anvil.
+    if(k.y>.02)top.x=mix(top.x,max(top.x,top.y),smoothstep(-4.5,-2.5,top.x+f.w));
+    frag=vec4(mix(-1.,top.x,k.x),0.,k.y>.02?vec2(mix(-f.w,top.y,k.y),-f.w):NONE);return;
+  }
+  vec4 here=texelFetch(previous,ivec3(gl_FragCoord.xy,layers[int(layer)]),0);
   if(final>.5){
     // Occluders outside of this window come from the next larger one.
     if(int(layer)<LEVELS-1){
@@ -520,18 +576,18 @@ void main(){
       float d=min(q.x,q.y)*w.z/k;vec4 next=levels[int(layer)+1];
       vec2 far=(toward(m,d)-next.xy)/next.z+.5;
       if(max(abs(far.x-.5),abs(far.y-.5))<.5){
-        vec2 s=textureLod(shadeMap,vec3(far,layers[int(layer)+1]),0.).xy;s=shift(m,s,d);
+        vec4 s=textureLod(shadeMap,vec3(far,layers[int(layer)+1]),0.);s=shift(m,s,d);
         here=farther(here,s);
       }
     }
   }else{
     float d=stride*w.z/n/stretch(m);vec2 at_=(toward(m,d)-w.xy)/w.z+.5;
     if(max(abs(at_.x-.5),abs(at_.y-.5))<.5){
-      vec2 s=textureLod(previous,vec3(at_,layers[int(layer)]),0.).xy;s=shift(m,s,d);
+      vec4 s=textureLod(previous,vec3(at_,layers[int(layer)]),0.);s=shift(m,s,d);
       here=farther(here,s);
     }
   }
-  frag=vec4(here,0.,1.);
+  frag=here;
 }`
 
 // Three tiling wave patches. Alpha keeps the second moment of slope so waves

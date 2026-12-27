@@ -19,7 +19,7 @@ const HAZE = 0.6
 const image2D = ['transMap', 'bounceMap', 'wave0', 'wave1', 'wave2', 'landMap', 'oceans', 'normals', 'tile', 'localMap', 'oldMap']
 // The first sixteen are used by the image pass, the rest only by preparation.
 const slots = ['fieldMap', 'shadeMap', 'peakMap', 'noiseMap', 'veilMap', ...image2D]
-slots.push('blank', 'weatherMap', 'rawMap', 'previous', 'coverMap', 'lowMap', 'deepMap', 'windMap', 'cirrusMap')
+slots.push('blank', 'weatherMap', 'rawMap', 'previous', 'coverMap', 'lowMap', 'deepMap', 'windMap', 'cirrusMap', 'clearMap')
 
 async function get(path) {
   const res = await fetch(path)
@@ -133,14 +133,14 @@ export async function createRenderer(canvas, progress = () => {}) {
 uniform vec3 eye;uniform float height;
 flat out vec3 solarDisk;
 void main(){
-  vec2 m=ground(eye),s=vec2(-1.,0.);
+  vec2 m=ground(eye);vec4 s=vec4(-1.,0.,-1.,30.);
   for(int l=0;l<LEVELS;l++){
     vec2 q=(m-levels[l].xy)/levels[l].z+.5;
-    if(max(abs(q.x-.5),abs(q.y-.5))<.49||l==LEVELS-1){s=textureLod(shadeMap,vec3(q,layers[l]),0.).xy;break;}
+    if(max(abs(q.x-.5),abs(q.y-.5))<.49||l==LEVELS-1){s=textureLod(shadeMap,vec3(q,layers[l]),0.);break;}
   }
   float w=.12+.006*s.y;
   float up=dot(zenith(eye),sun);
-  solarDisk=solar(height,up)*mix(smoothstep(-w,w,height-s.x),1.,smoothstep(12.,20.,height));
+  solarDisk=solar(height,up)*mix(smoothstep(-w,w,height-s.x)*(1.-smoothstep(-w,w,s.z-height)*smoothstep(-w,w,height-s.w)*step(s.w,s.z)),1.,smoothstep(12.,20.,height));
   if(height>AIR){
     // From space the light passes the air twice around its lowest point.
     float low=length(cross(eye+vec3(0.,R,0.),sun))-R;
@@ -169,6 +169,7 @@ void main(){
     weather: start(passes.weather),
     field: start(passes.field),
     peak: start(passes.peak),
+    clear: start(passes.clear),
     slope: start(passes.slope),
     veil: start(passes.veil),
     shade: start(passes.shade),
@@ -202,13 +203,17 @@ void main(){
   texture('fieldMap', array, gl.RGBA16F, FIELD, { layers: LAYERS })
   texture('weatherMap', array, gl.RGBA16F, WEATHER, { layers: 2, mip: true })
   texture('veilMap', array, gl.RGBA16F, WEATHER, { layers: LAYERS })
-  texture('peakMap', array, gl.R16F, PEAK, { layers: 1, linear: false })
+  texture('peakMap', array, gl.RGBA16F, PEAK, { layers: 1, linear: false })
   const strips = [maps.peakMap]
-  texture('peakMap', array, gl.R16F, PEAK, { layers: 1, linear: false })
+  texture('peakMap', array, gl.RGBA16F, PEAK, { layers: 1, linear: false })
   strips.push(maps.peakMap)
-  texture('peakMap', array, gl.R16F, PEAK, { layers: LAYERS, linear: false })
-  texture('shadeMap', array, gl.RG16F, SHADE, { layers: LAYERS })
-  texture('previous', array, gl.RG16F, SHADE, { layers: LAYERS })
+  texture('peakMap', array, gl.RGBA16F, PEAK, { layers: LAYERS, linear: false })
+  texture('clearMap', array, gl.R16F, 512, { layers: 1, linear: false })
+  const gaps = [maps.clearMap]
+  texture('clearMap', array, gl.R16F, 512, { layers: 1, linear: false })
+  gaps.push(maps.clearMap)
+  texture('shadeMap', array, gl.RGBA16F, SHADE, { layers: LAYERS })
+  texture('previous', array, gl.RGBA16F, SHADE, { layers: LAYERS })
   const scratch = maps.previous
   for (let i = 0; i < 3; i++) texture('wave' + i, gl.TEXTURE_2D, gl.RGBA16F, 512, { mip: true, wrap: true })
   texture('blank', gl.TEXTURE_2D, gl.RGBA8, 1)
@@ -311,6 +316,12 @@ void main(){
     gl.generateMipmap(array)
     pass('field', FIELD, [[maps.rawMap, 0]])
     triangle()
+    for (let axis = 0; axis < 3; axis++) {
+      attach('clearMap', gaps[1 - (axis % 2)])
+      pass('clear', 512, [[gaps[axis % 2], 0]], { axis })
+      triangle()
+    }
+    attach('clearMap', gaps[0])
     pass('slope', FIELD, [[maps.fieldMap, slot]])
     triangle()
     attach('peakMap', strips[1])
@@ -654,6 +665,10 @@ void main(){
     return want < DAYLIGHT ? want : DAYLIGHT + 7 * (1 - Math.exp(-(want - DAYLIGHT) / 8.5))
   }
   function expose(l, view, opts) {
+    if (opts.stops !== undefined) {
+      stops = opts.stops
+      return false
+    }
     const now = opts.now ?? performance.now()
     const measure = () => {
       target(METER, [[sensor_]])

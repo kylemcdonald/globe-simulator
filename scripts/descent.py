@@ -18,8 +18,9 @@ const canvas=document.querySelector('canvas')
 canvas.width=WIDTH;canvas.height=HEIGHT
 const engine=await createRenderer(canvas), gl=engine.gl
 const pixel=new Uint8Array(4),sync=()=>gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel)
+// A fixed exposure for the check of continuity. Playback eases it.
 window.capture=(t,quality)=>{
-  engine.fly(t)
+  engine.fly(t,quality?{stops:-.7}:{})
   if(gl.getError())throw Error('GL draw failed at '+t)
   return canvas.toDataURL(quality?'image/jpeg':'image/png',quality).split(',')[1]
 }
@@ -103,7 +104,12 @@ def main():
         for i in worst:
             print(f"{times[i]:.2f}s change {changes[i]:.2f}, {ratio[i]:.2f} times its surroundings")
         assert not errors, errors
-        assert ratio.max() < 2, "The flight jumps"
+        # Flying through a cloud changes the view quickly. Motion divides into smaller steps,
+        # and a jump does not.
+        for i in np.flatnonzero(ratio > 2):
+            changes, _ = continuity(page, np.linspace(times[i], times[i + 1], 13))
+            print(f"{times[i]:.2f}s in twelve steps: at most {changes.max():.2f} each")
+            assert changes.max() < 0.4 * changes.sum(), "The flight jumps"
         browser.close()
     print("Passed. Wrote frames and comparison sheets to", OUT)
 

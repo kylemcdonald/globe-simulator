@@ -6,7 +6,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from check import browser_options, launch
+from check import browser_options, harness, launch
 from playwright.sync_api import sync_playwright
 
 OUT = Path("data/zoom")
@@ -19,10 +19,11 @@ const canvas=document.querySelector('canvas')
 const engine=await createRenderer(canvas)
 canvas.width=768
 canvas.height=512
+// A fixed exposure leaves only the clouds to change.
 window.view=(lat,lon,tilt,u,now)=>{
   const height=12000*(6/12000)**u
   const s={...scenes[0],sun:[.6*lat,lon-45]}
-  const busy=engine.render(s,lookAt(lat,lon,height,tilt*u,40,35),{sensor:36/35,now,live:true})
+  const busy=engine.render(s,lookAt(lat,lon,height,tilt*u,40,35),{sensor:36/35,now,live:true,stops:-2})
   if(engine.gl.getError())throw Error('GL draw failed')
   return [canvas.toDataURL('image/png').split(',')[1],height,busy]
 }
@@ -59,7 +60,20 @@ def run(page, name, lat, lon, tilt, clock):
     ratios = [moves[i] / np.median(moves[max(0, i - 3) : i + 4]) for i in range(len(moves))]
     i = int(np.argmax(ratios))
     print(f"{name}: largest step is {ratios[i]:.2f} times its neighbors, at {swaps[i][2]:.0f} km")
-    assert ratios[i] < 1.3, (name, ratios[i])
+    # Passing through cirrus is quick, but it divides into smaller steps. A jump does not.
+    for i in np.flatnonzero(np.array(ratios) >= 1.3):
+        # Arrive from above, as in the flight. That view itself is not compared.
+        fine = []
+        for u in np.array([i - 1, *np.linspace(i, i + 1, 9)]) / (STEPS - 1):
+            for _ in range(8):
+                clock += 600
+                image, height, busy = view(u, clock)
+                if not busy:
+                    break
+            fine.append(image)
+        parts = [np.abs(b - a).mean() for a, b in zip(fine[1:], fine[2:])]
+        print(f"{name} {height:.0f} km in eight steps:", *np.round(parts, 2))
+        assert max(parts) < 0.25 * sum(parts), (name, height)
     sheet = [cv2.resize(f, (600, 400)) for f in frames[8::13]][:12]
     rows = [np.hstack(sheet[i : i + 4]) for i in (0, 4, 8)]
     cv2.imwrite(str(OUT / (name + ".jpg")), np.vstack(rows).astype(np.uint8))
@@ -68,16 +82,17 @@ def run(page, name, lat, lon, tilt, clock):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     browser_options(parser)
+    parser.add_argument("--place", choices=["atlantic", "indian"], help="Check only one place")
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as pw:
         browser, page = launch(pw, args)
         page.on("pageerror", lambda error: print(error, flush=True))
-        page.route("**/main.js", lambda r: r.fulfill(content_type="text/javascript", body=HARNESS))
-        page.goto(args.url)
-        page.wait_for_function("!!window.view", timeout=60000)
-        run(page, "atlantic", 12, -40, 0, 1e6)
-        run(page, "indian", -35, 80, 55, 1e8)
+        harness(page, args.url, "!!window.view", HARNESS)
+        if args.place != "indian":
+            run(page, "atlantic", 12, -40, 0, 1e6)
+        if args.place != "atlantic":
+            run(page, "indian", -35, 80, 55, 1e8)
         browser.close()
     print("Passed. Wrote contact sheets to", OUT)
 

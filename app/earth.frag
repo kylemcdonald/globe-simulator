@@ -50,6 +50,14 @@ vec4 sampleLevels(sampler2DArray map,vec2 m,float foot){
   }
   vec4 a;one(map,LEVELS-1,m,a);return a;
 }
+// Light that passes the floating clouds on the way to the Sun. The penumbra widens with the
+// distance to them.
+float passing(vec4 s,float h,float mu,float w){
+  w+=.015*min(60.,max(0.,9.-h)/max(.05,mu));
+  float half_=.5*(s.z-s.w);
+  // A band thinner than its penumbra only dims the light.
+  return 1.-smoothstep(-w,w,s.z-h)*smoothstep(-w,w,h-s.w)*min(1.,.35+max(0.,half_)/w)*step(s.w,s.z);
+}
 // Fraction of the solar disk that clears the clouds between a point and the Sun.
 float sunlit(vec2 m,float h,float foot){
   if(h<base){
@@ -58,9 +66,9 @@ float sunlit(vec2 m,float h,float foot){
     vec3 q=n*h+vec3(n.x*R,-R*dot(m,m)/(2.*R*R)/(1.+dot(m,m)/(4.*R*R)),n.z*R)+sun*min(60.,(base-h)/max(.012,mu));
     m=ground(q);h=base;
   }
-  vec2 s=sampleLevels(shadeMap,m,max(foot,.012)).xy;
-  float w=.13+.015*s.y+min(foot*.4,2.);
-  return mix(1.,smoothstep(-w,w,h-s.x),shadows);
+  vec4 s=sampleLevels(shadeMap,m,max(foot,.012));
+  float w=.13+min(foot*.4,2.),v=w+.015*s.y;
+  return mix(1.,smoothstep(-v,v,h-s.x)*passing(s,h,dot(normalAt(m),sun),w),shadows);
 }
 
 // Shadow on the ground. Coarse maps hold steep walls, so average within one of their cells.
@@ -77,6 +85,7 @@ float shaded(vec2 m,float foot){
 // Signed distance into a cloud, positive inside. Billows scale with the
 // parent and form a self-similar cascade, so every zoom reveals new edges.
 // `crease` is negative in the furrows between billows and positive on their crowns.
+float vacant; // Km of clear air around an empty column.
 float cloud(vec2 m,float h,float foot,int octaves,out float size,out float crease){
   float s=stretch(m);crease=0.;
   vec3 q=world*normalAt(m)*(R+h);
@@ -94,7 +103,8 @@ float cloud(vec2 m,float h,float foot,int octaves,out float size,out float creas
   float b=min(f.z-h,h+f.w);
   size=a>b?f.x-base:f.z+f.w;
   float d=max(a,b);
-  if(size<=0.)return -1.;
+  vacant=0.;
+  if(size<=0.){vacant=max(0.,-30.02-f.z)/s;return -1.;}
   // Anvils are smooth ice. Only water cloud boils.
   slab=b>=a;
   float boil=slab?mix(.9,.22,smoothstep(.5,1.6,size)):1.;
@@ -152,11 +162,11 @@ vec3 cloudLight(vec3 p,vec2 m,float h,float size,float crease,float foot,float c
   vec2 far=vec2(1.,0.);float hollow=1.;
   {
     vec3 q=p+sun*max(.6,foot);float a=altitude(q);vec2 g=ground(q);
-    vec2 s=sampleLevels(shadeMap,g,max(foot,.05)).xy;
-    float w=.30+.03*s.y+min(foot*.4,2.);
-    far.x=mix(1.,smoothstep(-w,w,a-s.x),shadows);
+    vec4 s=sampleLevels(shadeMap,g,max(foot,.05));
+    float w=.30+min(foot*.4,2.),v=w+.03*s.y,free=passing(s,a,mu,w);
+    far.x=mix(1.,smoothstep(-v,v,a-s.x)*free,shadows);
     // Light diffuses about a kilometer past the edge of the shadow of its own cloud.
-    far.y=mix(1.,exp(-max(0.,s.x-a)/1.3)*exp(-s.y/9.),shadows);
+    far.y=mix(1.,exp(-max(0.,s.x-a)/1.3)*exp(-s.y/9.)*mix(.4,1.,free),shadows);
   }
   if(coarse<1.){
     float occ=0.,s=max(.05,foot*.7);
@@ -194,27 +204,29 @@ vec3 cloudLight(vec3 p,vec2 m,float h,float size,float crease,float foot,float c
   return lit*beam*1.25+sky*.40;
 }
 
-struct Clouds{vec3 light;float trans,depth;};
+// `back` is light from beyond `depth`, seen through the gaps and more of the air.
+struct Clouds{vec3 light;float trans,depth;vec3 back;};
 // Clouds too small for a pixel keep their mean cover.
 float veiled(float a,float size,float foot,float k){
   float far=smoothstep(.02,.16,foot);
   return mix(k,min(k,-log(1.-min(a,.992))*2.5/max(.2,size)),far);
 }
 Clouds march(vec3 ro,vec3 rd,float end){
-  Clouds c=Clouds(vec3(0.),1.,0.);
+  Clouds c=Clouds(vec3(0.),1.,0.,vec3(0.));
   vec2 top=shell(ro,rd,TOP);
   if(top.y<0.)return c;
   float t=max(0.,top.x),stop=min(end,top.y),sum=0.;
   float cosine=dot(rd,sun),slope=max(.02,length(rd-zenith(ro)*dot(rd,zenith(ro))));
   // Close to a cloud, jitter hides the sampling. From afar it would only add grain.
   t+=jitter*max(.02,t*pixel)*(1.-smoothstep(.02,.09,t*pixel));
-  float before=t,due=1.;bool outside=true;vec3 light=vec3(0.);
+  float before=t,due=1.,again=-1.;bool outside=true;vec4 mean=vec4(0.);vec3 light=vec3(0.);
   for(int i=0;i<900;i++){
     if(t>=stop||c.trans<.015)break;
     vec3 p=ro+rd*t;float h=altitude(p);vec2 m=ground(p);
     float climb=dot(zenith(p),rd);
-    // Large pixels still need several samples through the depth of a cloud.
-    float foot=t*pixel,fine=max(.012,min(foot*1.25,.35/max(.04,abs(climb))));
+    // Large pixels still need several samples through the depth of a cloud. Rays that
+    // graze the clouds may take longer steps, since they meet each surface at a slant.
+    float foot=t*pixel,fine=max(.012,min(foot*mix(2.2,1.25,smoothstep(.1,.45,abs(climb))),.35/max(.04,abs(climb))));
     if(h<LOWEST-.02){
       if(climb<=0.)break;
       before=t;outside=true;
@@ -230,39 +242,45 @@ Clouds march(vec3 ro,vec3 rd,float end){
     for(int k=0;k<3;k++){
       vec3 q=place(l,m);
       if(inside(q)>0.||l==LEVELS-1){
-        vec2 peak=textureLod(peakMap,q,0.).xy;
+        // Top of all cloud, top of low cloud, bottom of the slab above it, lowest base.
+        vec4 k_=textureLod(peakMap,q,0.);
+        #define JOIN(o) k_=vec4(max(k_.xy,(o).xy),min(k_.zw,(o).zw))
 #ifdef FADING
         if(fade[l]<1.&&oldLayer[l]>=0.){
           // Until the old map is gone, its clouds count too.
           vec3 o=vec3((m-old[l].xy)/old[l].z+.5,oldLayer[l]);
-          peak.x=inside(o)>0.?max(peak.x,textureLod(peakMap,o,0.).x):20.;
-        }else if(fade[l]<1.&&l<LEVELS-1)peak.x=max(peak.x,textureLod(peakMap,place(l+1,m),0.).x+1.);
+          if(inside(o)>0.)JOIN(textureLod(peakMap,o,0.));else k_=vec4(20.,20.,0.,0.);
+        }else if(fade[l]<1.&&l<LEVELS-1)JOIN(textureLod(peakMap,place(l+1,m),0.)+vec4(1.,1.,-1.,-.1));
 #endif
         // A coarser map is smoother, so its tops may lie a little low.
-        if(l>close)peak.x=max(peak.x,LOWEST)+1.;
-        if(h>peak.x){
-          float across=levels[l].z/256.*.95/(slope*s);
+        if(l>close)k_+=vec4(k_.x>0.?1.:0.,k_.y>0.?1.:0.,-1.,-.1);
+        float room=-1.;
+        if(h>k_.x)room=climb<0.&&k_.x>0.?(h-k_.x)/-climb:1e3;
+        else if(h>k_.y&&h<k_.z)room=climb<0.?(k_.y>0.?(h-k_.y)/-climb:1e3):(k_.z-h)/max(1.e-4,climb);
+        else if(h<k_.w)room=climb>0.?(k_.w-h)/climb:1e3;
+        if(room>=0.){
           before=t;
-          t+=max(fine,climb<0.&&peak.x>0.?min(across,(h-peak.x)/-climb+fine*.1):across);
+          t+=max(fine,min(levels[l].z/256.*.95/(slope*s),room+fine*.1));
           skipped=true;outside=true;break;
         }
       }
       l=max(int(want),l-1);
     }
     if(skipped)continue;
-    vec4 mean=sampleLevels(veilMap,m,foot);base=mean.w;
+    // Close by, the mean cover does not matter and the base hardly changes from step to step.
+    if(foot>.02||t>again){mean=sampleLevels(veilMap,m,foot);base=mean.w;again=t+1.;}
     // A thin sheet needs steps shorter than its depth.
     fine=min(fine,clamp(mean.z*.45,.06,.35)/max(.04,abs(climb)));
     if(h<base-.02){
-      // Clear air below the clouds. The base changes over tens of kilometers.
       before=t;outside=true;
-      t+=max(fine,climb>.01?min(3.,(base-h)/climb*.9):2.);continue;
+      t+=max(fine,climb>.01?min(3.,(base-h)/climb*.9):1.);continue;
     }
     float size,crease;
     float d=cloud(m,h,foot,4,size,crease);
-    float ds=fine*(d<0.?clamp(-d/fine*.35,1.,4.):1.);
-    if(d<0.&&size<=0.)ds=fine*3.;
-    if(d>0.&&outside&&foot>.02){
+    // Stride by the distance to the nearest cloud. Rolling air can bring it closer.
+    float ds=fine*(d<0.?clamp(-d/fine*.35,1.,16.):1.);
+    if(d<0.&&size<=0.)ds=max(fine*3.,vacant*.7/slope);
+    if(d>0.&&outside&&(foot>.02||t-before>fine*4.2)){
       // Land on the surface itself, so neighboring pixels agree on where it is.
       float a=before,b=t;
       for(int j=0;j<(foot<.2?5:4);j++){
@@ -297,7 +315,8 @@ Clouds march(vec3 ro,vec3 rd,float end){
 // Where a cloud top meets the shell within `soft` km, the two orders blend.
 void over(inout Clouds c,vec3 light,float a,float t,float soft){
   float front=c.trans>=1.?1.:smoothstep(-soft,soft,c.depth-t);
-  c.light=mix(c.light+c.trans*a*light,a*light+(1.-a)*c.light,front);
+  c.light=mix(c.light,a*light+(1.-a)*c.light,front);
+  c.back=c.back*(1.-a*front)+(1.-front)*c.trans*a*light;
   c.depth=c.trans>=1.?t:mix(c.depth,t,a*front);
   c.trans*=1.-a;
 }
@@ -316,6 +335,8 @@ void ice(inout Clouds c,vec3 ro,vec3 rd,float end){
     float a=1.-exp(-v*.42/sqrt(across));
     // Seen edge on from within, a layer is a soft band and not a line.
     a*=mix(smoothstep(0.,.07,abs(dot(zenith(p),rd))),1.,smoothstep(.2,1.6,abs(height-H)));
+    // Ice has depth, so a camera passes through it gradually.
+    a*=mix(smoothstep(0.,1.2,abs(height-H)),1.,smoothstep(5.,40.,t));
     // Dense trails shade themselves a little on the side away from the Sun.
     float toward=sampleLevels(veilMap,m+sun.xz*3.,t*pixel).x;
     float thick=exp(-.55*max(0.,toward)/max(.2,mu+.15));
@@ -599,20 +620,20 @@ void main(){
     vec2 deck=shell(eye,rd,1.5);
     float scale=(deck.y>0.?max(0.,deck.x):max(0.,-(dot(eye,rd)+R*rd.y)))*pixel;
     float flat_=smoothstep(.35,1.2,scale);
-    Clouds c=Clouds(vec3(0.),1.,0.);
+    Clouds c=Clouds(vec3(0.),1.,0.,vec3(0.));
     if(flat_<1.)c=march(eye,rd,end);
     if(flat_>0.){
-      Clouds b=Clouds(vec3(0.),1.,0.);crowd(b,eye,rd,end);
+      Clouds b=Clouds(vec3(0.),1.,0.,vec3(0.));crowd(b,eye,rd,end);
       if(flat_<1.){
         float u=(1.-c.trans)*(1.-flat_),v=(1.-b.trans)*flat_;
-        b=Clouds(mix(c.light,b.light,flat_),mix(c.trans,b.trans,flat_),u+v>0.?(u*c.depth+v*b.depth)/(u+v):end);
+        b=Clouds(mix(c.light,b.light,flat_),mix(c.trans,b.trans,flat_),u+v>0.?(u*c.depth+v*b.depth)/(u+v):end,mix(c.back,b.back,flat_));
       }
       c=b;
     }
     ice(c,eye,rd,end);
     Air a=atmosphere(eye,rd,end,c,hit);
     if(!hit)color*=a.trans;else color*=a.trans*SUNLIGHT;
-    color=color*c.trans+(c.light*a.near+a.light)*SUNLIGHT;
+    color=color*c.trans+(c.light*a.near+c.back*a.trans+a.light)*SUNLIGHT;
   }
   if(meter){frag=vec4(color,lit?1.:0.);return;}
   // Scatter within the lens. It follows the visible part of the solar disk.

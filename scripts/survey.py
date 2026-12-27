@@ -9,7 +9,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from check import browser_options, launch
+from check import browser_options, harness, launch
 from playwright.sync_api import sync_playwright
 
 OUT = Path("data/survey")
@@ -67,7 +67,7 @@ window.sample=async ({city,lat,lon,height,lens,tilt,bearing,frame,zoom,limb,tile
     if(loaded)await new Promise(done=>setTimeout(done,540))
     engine.stream(null)
   }
-  engine.render(s,cam,{...view,clouds:s.clouds,explore:loaded},region)
+  engine.render(s,cam,view,region)
   if(engine.gl.getError())throw Error('GL draw failed')
   return [canvas.toDataURL().split(',')[1],loaded,cam]
 }
@@ -131,9 +131,7 @@ def main():
     with sync_playwright() as pw:
         browser, page = launch(pw, args)
         page.on("pageerror", lambda error: print(error, flush=True))
-        page.route("**/main.js", lambda r: r.fulfill(content_type="text/javascript", body=HARNESS))
-        page.goto(args.url)
-        page.wait_for_function("!!window.sample", timeout=60000)
+        harness(page, args.url, "!!window.sample", HARNESS)
         regressions(page)
         cases = [(f"wide-{i:02}", {"frame": i, "zoom": -0.8}) for i in range(1, 14)]
         cases.extend((city, {"city": city}) for city in page.evaluate("cities"))

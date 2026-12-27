@@ -127,7 +127,6 @@ def global_maps():
         )
 
     solar("daymap").save(assets / "earth.jpg", quality=92, subsampling=0)
-    solar("clouds")  # Cached for scripts/controls.py.
     solar("specular_map", "spec.tif", "tif").convert("L").save(assets / "water.png", optimize=True)
     night = solar("nightmap").convert("L").resize((4096, 2048), Image.Resampling.LANCZOS)
     normal = solar("normal_map", "normal.tif", "tif").resize(night.size, Image.Resampling.LANCZOS)
