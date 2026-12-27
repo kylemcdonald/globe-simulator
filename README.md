@@ -18,6 +18,8 @@ Use `?demo=0` for a paused overview or `?frame=742575` to open a particular ISS 
 
 Use `?view=descent` to open the flight, or `?view=descent&t=13` to pause it 13 seconds in.
 
+Open [Clouds from orbit](app/clouds/index.html) at `/clouds/` to compare the same 50 km square in four satellite images. Select a point to zoom all four views. Change the GOES time to compare a nearby scan with each overpass, or play the hour around the flight. The page works offline and does not change the simulator's weather.
+
 Open **Adjust → Explore a city** for fourteen independent 420 km views. Direct links use the city key, such as `?city=rome`, `?city=new-york`, `?city=tokyo` or `?city=cape-town`. The complete list is in `app/places.js`. The camera centers each city with illustrative daylight. The initial maps are bundled, so the city menu also works offline. Starting the demo from a city returns to the whole Earth.
 
 ## Controls
@@ -153,6 +155,18 @@ The zoom check flies from 12,000 km to 6 km in two places. It fails if new detai
 The survey verifies that a grabbed point stays under the pointer, solar occlusion at three heights and continuity across 1,350 km over Italy, Cuba and Angola. It renders all thirteen wider views, all cities and 24 locations sampled uniformly over the sphere. Images and camera coordinates go to `data/survey/`. Use `--seed` and `--samples` for another set and `--tiles` to test live terrain requests at the random locations.
 
 To regenerate the maps, run `scripts/terrain.py`, `scripts/cirrus.py` and `scripts/controls.py`. The last one reads the times in `app/scenes.js` and downloads missing weather fields. Use `--hour 2025031020` to rebuild a single UTC hour. `scripts/photos.py` makes the display copies of the photographs. The raw source files remain in `data/cache/`. Use `python scripts/cities.py "$SIMULATOR_URL"` to regenerate city maps from the same tile path as the viewer. Add `--only rome tokyo` to rebuild individual cities. The world thumbnail is a crop of the overview render.
+
+## Cloud comparison data
+
+The four regional views in `app/clouds/` cover the landing at 9.4° S, 151.6° W on 10 March 2025. The common square is centered at 653720 E, 8960620 N in UTM zone 5S. The times label the start of each scan or scene. The images retain differences in lighting, viewpoint and processing. They have no correction for cloud motion or parallax.
+
+| View | Data and display |
+|---|---|
+| Terra MODIS and NOAA-20 VIIRS | NASA GIBS corrected reflectance, true color. The original [MODIS tile](https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/MODIS_Terra_CorrectedReflectance_TrueColor/default/2025-03-10/250m/8/88/25.jpeg) and [VIIRS tile](https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/VIIRS_NOAA20_CorrectedReflectance_TrueColor/default/2025-03-10/250m/8/88/25.jpeg) both span 1.125°. CSS approximates the UTM projection locally. The common display grid preserves different native resolutions. |
+| GOES-18 ABI | [NOAA GOES archive](https://registry.opendata.aws/noaa-goes/), `ABI-L2-CMIPF/2025/069/`, band 2. Seven full-disk scans starting at 19:30–20:30 UTC and one at 23:30. Reflectance factor is resampled bilinearly to 500 m in UTM and displayed as the square root of the value divided by 0.80, clipped at white. |
+| Sentinel-2C MSI | Contains modified Copernicus Sentinel data 2025. [Earth Search scene 05LPK](https://earth-search.aws.element84.com/v1/collections/sentinel-2-l2a/items/S2C_5LPK_20250310_0_L2A), Level 2A. The 5000 × 5000 window starts at column 2872, row 1442. RGB uses bands 4, 3 and 2 with a square-root stretch from 0 to 10500 digital counts. |
+| Fengyun-3F MERSI-III | The [NSMC global preview published by CNSA](https://www.cnsa.gov.cn/n6758823/n6758838/c10418423/content.html) is from the 2023 release. The preview is 677 × 340 pixels. [Full-resolution access requires registration](https://data.nsmc.org.cn/dataportal/en/support/faq.html). |
+| NOAA GFS | The 10 March 2025 18 UTC [surface flux forecast](https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20250310/18/atmos/gfs.t18z.sfluxgrbf002.grib2.idx) supplies total cloud cover (`TCDC:entire atmosphere`) averaged over the first two hours. The map uses the grid from `scripts/analysis.py` centered on 150° E. |
 
 ## Sources and credits
 

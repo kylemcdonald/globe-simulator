@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="theme-color" content="#090d12" />
+    <title>Clouds from orbit · Orbital</title>
+    <link rel="icon" href="../mark.svg" />
+    <link rel="preload" href="../assets/inter.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="clouds.css" />
+    <script src="clouds.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="../"><img src="../mark.svg" alt="" width="36" height="36" />Orbital</a>
+      <a class="flight" href="../?view=descent">
+        Fly through Descent
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12m-6-6 6 6-6 6" /></svg>
+      </a>
+    </header>
+    <main>
+      <h1>Clouds from orbit</h1>
+      <p class="lead">Compare four satellite views of the Descent landing site. In just under four hours, a bank of clouds filled the gap over the ocean.</p>
+      <section aria-label="Satellite views of the Descent landing area" id="local">
+        <div class="toolbar">
+          <div class="location">
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <circle cx="10" cy="10" r="6.4" /><circle cx="10" cy="10" r="1.5" />
+              <path d="M10 1v4m0 10v4M1 10h4m10 0h4" />
+            </svg>
+            <strong>Central Pacific</strong>
+            <span>9.4° S, 151.6° W</span>
+            <time datetime="2025-03-10">10 March 2025</time>
+          </div>
+          <div class="settings">
+            <span id="width-label">View width</span>
+            <div class="widths" role="group" aria-labelledby="width-label">
+              <button value="50" aria-pressed="true">50 km</button>
+              <button value="20" aria-pressed="false">20 km</button>
+              <button value="5" aria-pressed="false">5 km</button>
+            </div>
+          </div>
+        </div>
+        <div class="grid">
+          <article>
+            <div class="frame">
+              <button class="window" aria-label="Zoom all views from MODIS" aria-describedby="guide">
+                <img class="gibs" src="views/modis.jpg" alt="Small bright clouds in rows on either side of a dark stretch of sea." />
+              </button>
+              <span class="stamp">19:35 UTC</span>
+              <span class="ruler" aria-hidden="true">10 km</span>
+            </div>
+            <h2>MODIS <span>250 m</span></h2>
+            <div class="meta">
+              <a href="https://worldview.earthdata.nasa.gov/?v=-151.99,-9.7,-151.21,-9.1&amp;t=2025-03-10&amp;l=MODIS_Terra_CorrectedReflectance_TrueColor">NASA Terra</a>
+              <span>Every 1–2 days</span>
+            </div>
+            <p>Look for small clouds in rows on the left. The red band supplies the fine detail. Terra stopped collecting imagery in December 2026.</p>
+          </article>
+          <article>
+            <div class="frame">
+              <button class="window" aria-label="Zoom all views from GOES-18" aria-describedby="guide">
+                <img id="scan" src="views/goes-2020.png" alt="Clouds in grayscale over the Pacific." />
+              </button>
+              <select class="stamp" id="clock" aria-label="GOES scan start time">
+                <option value="1930">19:30 UTC</option>
+                <option value="1940">19:40 UTC</option>
+                <option value="1950">19:50 UTC</option>
+                <option value="2000">20:00 UTC</option>
+                <option value="2010">20:10 UTC</option>
+                <option value="2020" selected>20:20 UTC</option>
+                <option value="2030">20:30 UTC</option>
+                <option value="2330">23:30 UTC</option>
+              </select>
+              <span class="ruler" aria-hidden="true">10 km</span>
+              <button id="play" aria-pressed="false" aria-label="Play one hour of GOES scans">
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path class="start" d="M3 1.5v13L14 8Z" />
+                  <path class="stop" d="M3 2h3.5v12H3Zm6.5 0H13v12H9.5Z" />
+                </svg>
+                <span>Play 1 hour</span>
+              </button>
+            </div>
+            <h2>GOES-18 <span>500 m</span></h2>
+            <div class="meta">
+              <a href="https://registry.opendata.aws/noaa-goes/">NOAA ABI</a>
+              <span>Every 10 minutes</span>
+            </div>
+            <p>Play an hour in grayscale or change the scan time above. Try 19:30 for a close match to MODIS, 20:20 for Sentinel and 23:30 for VIIRS.</p>
+          </article>
+          <article>
+            <div class="frame">
+              <button class="window" aria-label="Zoom all views from Sentinel-2C" aria-describedby="guide">
+                <img id="sentinel" src="views/sentinel.webp" alt="Sunlit tufts of cumulus with distinct shadows on the deep blue water." />
+              </button>
+              <span class="stamp">20:28 UTC</span>
+              <span class="ruler" aria-hidden="true">10 km</span>
+            </div>
+            <h2>Sentinel-2C <span>10 m</span></h2>
+            <div class="meta">
+              <a href="https://browser.dataspace.copernicus.eu/?zoom=10&amp;lat=-9.4&amp;lng=-151.6&amp;fromTime=2025-03-10T00:00:00.000Z&amp;toTime=2025-03-10T23:59:59.999Z&amp;datasetId=S2_L2A_CDAS">ESA MSI</a>
+              <span>About every 5 days</span>
+            </div>
+            <p>Zoom to 5 km to see cloud edges and shadows. Sentinel-2 mainly covers land and coasts, so this open-ocean view is unusual.</p>
+          </article>
+          <article>
+            <div class="frame">
+              <button class="window" aria-label="Zoom all views from VIIRS" aria-describedby="guide">
+                <img class="gibs" src="views/viirs.jpg" alt="A large mass of bright clouds across the center with smaller clusters to the west." />
+              </button>
+              <span class="stamp">23:30 UTC</span>
+              <span class="ruler" aria-hidden="true">10 km</span>
+            </div>
+            <h2>VIIRS <span>375 m</span></h2>
+            <div class="meta">
+              <a href="https://worldview.earthdata.nasa.gov/?v=-151.99,-9.7,-151.21,-9.1&amp;t=2025-03-10&amp;l=VIIRS_NOAA20_CorrectedReflectance_TrueColor">NOAA-20</a>
+              <span>Daily</span>
+            </div>
+            <p>By afternoon, a bright cloud bank crosses the center. VIIRS scans a wider strip than MODIS, closing gaps near the equator.</p>
+          </article>
+        </div>
+        <p id="guide">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.7" /><path d="m13 13 4 4M6 8.5h5M8.5 6v5" /></svg>
+          <span>Select a cloud to zoom all four views together. Choose 50 km to reset.</span>
+        </p>
+      </section>
+      <section id="global" aria-labelledby="global-title">
+        <h2 id="global-title">Global coverage</h2>
+        <p class="lead">Fengyun builds a global picture one pass at a time. GFS predicts cloud cover worldwide. These examples are from different dates.</p>
+        <div class="grid">
+          <article>
+            <div class="map">
+              <img src="views/fy3f.jpg" width="677" height="340" alt="Global Fengyun mosaic centered on the Pacific, with bright spirals across the Southern Ocean." />
+              <span class="stamp">2023 release</span>
+            </div>
+            <h3>Fengyun-3F <span>250 m sensor</span></h3>
+            <div class="meta">
+              <a href="https://www.cnsa.gov.cn/n6758823/n6758838/c10418423/content.html">NSMC MERSI-III</a>
+              <span>Daily</span>
+            </div>
+            <p>Follow the spirals of cloud across the Southern Ocean. This is NSMC’s published global preview, just 677 pixels across.
+              The <a href="https://space.oscar.wmo.int/instruments/view/mersi_3">250 m color and thermal bands</a> are available through
+              <a href="https://data.nsmc.org.cn/dataportal/en/support/faq.html">registration</a>.</p>
+          </article>
+          <article>
+            <div class="map">
+              <img src="views/gfs.webp" width="2880" height="1440" alt="Modeled total cloud cover with large swirls over the oceans and small broken tropical clouds." />
+              <span class="stamp">10 Mar 2025 · 18–20 UTC</span>
+              <span class="legend">0% <i></i> 100%</span>
+            </div>
+            <h3>GFS <span>~13 km</span></h3>
+            <div class="meta">
+              <a href="https://registry.opendata.aws/noaa-gfs-bdp-pds/">NOAA forecast</a>
+              <span>New run every 6 hours</span>
+            </div>
+            <p>White means overcast. Each cell estimates how much sky is cloudy, averaged over two hours. Orbital uses this forecast to place cloud layers and simulates the individual clouds within them.</p>
+          </article>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <p>North is up. Times mark scan or scene starts. Wind, cloud height and viewing angle can shift cloud positions. Resolutions refer to the finest sensor bands. NASA displays both MODIS and VIIRS on a 250 m grid.</p>
+      <p>Imagery from <a href="https://worldview.earthdata.nasa.gov/">NASA Worldview</a> and GIBS, NOAA GOES-West Band 2 and NSMC via CNSA. Contains modified Copernicus Sentinel data 2025, tile
+        <a href="https://earth-search.aws.element84.com/v1/collections/sentinel-2-l2a/items/S2C_5LPK_20250310_0_L2A">05LPK</a>.
+        <a href="https://mcst.gsfc.nasa.gov/news/terra-modis-end-science">Terra mission update</a>.</p>
+    </footer>
+  </body>
+</html>
