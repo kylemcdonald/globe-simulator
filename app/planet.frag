@@ -35,7 +35,16 @@ vec2 span(vec3 o, vec3 d,float radius){
   return -b+vec2(-1.,1.)*sqrt(q);
 }
 vec2 atlas(vec3 p){
-  return vec2(atan(p.x,p.z)*(.5/PI)+.5,.5-asin(clamp(p.y,-1.,1.))/PI);
+  return vec2(atan(p.x,p.z)*(.5/PI)+.5,.5-atan(p.y,length(p.xz))/PI);
+}
+// Longitude texels converge at high latitudes. Filter the equirectangular
+// fields by their physical width so orbital swaths do not alias near a pole.
+float globeLod(vec3 n,float foot){
+  float width=float(textureSize(deck,0).x)/40030.;
+  return log2(max(1.,foot*width/max(.025,length(n.xz))));
+}
+float weatherLod(vec3 n,float foot){
+  return globeLod(n,max(foot,4.89*smoothstep(.67,.96,abs(n.y))));
 }
 float noise3(vec3 p){ return textureLod(turbulence,p,0.).r; }
 float edge(vec2 uv){
@@ -135,14 +144,15 @@ vec4 weatherMap(vec3 n,float foot,vec3 broad,vec3 system){
       }
     }
   }
-  if(w*influence==1.)return vec4(measured,1.);
+  if(w*influence>=1.)return vec4(measured,1.);
   vec2 uv=atlas(n);
-  float lod=log2(max(1.,foot/4.89));
+  float lod=weatherLod(n,foot);
   float c=textureLod(deck,uv,lod).r;
   float g=textureLod(deck,uv,max(2.,lod)).r;
   float formation=smoothstep(.18,.79,.86*g+.55*broad.r-.095);
-  float humidity=.36*(broad.g-.5)+.18*(system.r-.5);
-  vec3 global=vec3(.87*c+.082+humidity,g,formation);
+  float humidity=.42*(broad.g-.5)+.21*(system.r-.5);
+  // Break up broad decks with dry air at synoptic and mesoscale.
+  vec3 global=vec3(.81*c+.072+humidity,g,formation);
   // Newly formed cells share humidity, but have their own shapes.
   fringe.xy=fringe.xy*(.85+humidity)+(.27*c+.12+humidity)*.43;
   fringe.z*=.69+.54*system.g;
@@ -159,13 +169,20 @@ float density(vec3 p,float foot,bool coarse){
   // dense rising cores from the dry, wind-swept summits.
   vec3 flow=vec3(region.rg-.5,region.g-region.r);
   vec3 shear=vec3(.34,-.19,.18)+.88*flow;
-  vec3 a=turn*(q+flow*30.-shear*h);
+  vec3 up=normalize(q);
+  // Keep the footprint of a rising parcel coherent through its height.
+  // The individual eddies still evolve vertically and lean with the wind.
+  vec3 a=turn*(q+flow*30.-(shear*.48+.26*up)*(h-1.5));
   vec3 system=eddies(a.yzx,.00437,max(foot,1.75));
   vec3 n=normalize(q-(h-2.)*shear+(system.grg-.5)*.86);
   vec4 f=weatherMap(n,foot,region,system);
   float c=dot(f.xy,vec2(.77,.23))*min(1.,amount)+max(0.,amount-1.)*.37;
+  c-=.16*max(0.,1.-amount);
   if(c<.002 && f.b<.08)return 0.;
-  vec4 profile=mix(vec4(1.2,2.1*depth,5.8*depth,1.),weather,f.w);
+  float cumulus=smoothstep(.16,.79,region.r*.69+system.g*.45-.18*abs(up.y));
+  vec4 climate=vec4(1.05+.54*region.g,1.15+1.08*cumulus,1.3+5.8*cumulus,1.87);
+  climate.yz*=depth;
+  vec4 profile=mix(climate,weather,f.w);
   vec3 b=turn*(a+vec3(system.rg-.5,system.g-system.r)*5.32);
   vec3 cell=eddies(b,.0187,foot);
   float ice=0.;
@@ -180,9 +197,11 @@ float density(vec3 p,float foot,bool coarse){
     ice=amount*.082*veil*exp(-1.7*z*z)*smoothstep(.17,.82,thread);
   }
   if(c<=0.)return ice;
-  vec3 cells=turn*(b.zxy+1.52*(cell.grb-.5));
+  vec3 cells=turn*(b.zxy+1.28*(cell.grb-.5));
+  // Fine eddies vary through the column independently of the moving base.
+  cells+=(up+.45*shear)*(h-2.)*.63;
   vec3 structure=eddies(cells,.067,foot);
-  float lump=.54*structure.r+.46*structure.b;
+  float lump=mix(structure.r,structure.b,.24+.44*cumulus);
   float growth=.36*system.g+.42*cell.r+.22*lump;
   float updraft=smoothstep(.27,.79,growth);
   float tower=f.b*smoothstep(.25,.88,f.g+.82*(growth-.49));
@@ -198,17 +217,27 @@ float density(vec3 p,float foot,bool coarse){
   float z=(h-base)/max(extent,.18);
   if(z<-.09 || z>=1.09)return ice;
   float shape=smoothstep(-.09,.17,z)*(1.-smoothstep(.38,1.09,z));
-  float fine=lump;
+  float fine=mix(.5,lump,.57);
   if(!coarse){
     vec3 curls=eddies(turn*(cells+structure.brg*.37),.233,foot);
     fine=mix(curls.g,curls.b,.62*updraft);
+    if(foot<.35){
+      vec3 crest=eddies(turn*(cells.yzx+curls.grb*.11),.861,foot);
+      fine+=.61*(crest.r-.5)*(1.-smoothstep(.13,.35,foot));
+    }
   }
   float textureValue=.29*(system.r-.5)+.48*(cell.g-.5)+.69*(lump-.5)+.77*(fine-.5);
   // The smallest elements sculpt boundaries. Keep a solid core in cloud
   // interiors while allowing broken cells in between rising columns.
   float dry=.25*(1.-smoothstep(0.,.12,c));
   float cloud=c+textureValue-.36*(1.-shape)-.027-dry;
-  float extinction=smoothstep(.018,.83,cloud)*(.66+1.26*c);
+  // A convective field is a collection of opaque, sunlit cores. Marine
+  // sheets carry less contrast and allow more light through the gaps.
+  float broken=smoothstep(.2,.89,cumulus+.34*cell.r);
+  float cellMask=.22*(cell.b-.5)+.21*(structure.g-.5)-.104;
+  cloud+=(1.-f.w)*(cellMask*broken-.03);
+  float softness=mix(.61-.18*broken,.83,f.w);
+  float extinction=smoothstep(mix(.05,.018,f.w),softness,cloud)*(.66+1.26*c);
   return ice+profile.w*shape*extinction*smoothstep(0.,.065,c)*(.66+.57*sat(z*1.9));
 }
 float shadow(vec3 p, float h, float u, int steps,float foot){
@@ -218,9 +247,9 @@ float shadow(vec3 p, float h, float u, int steps,float foot){
   for(int i=0;i<32;i++){
     if(i>=steps)break;
     float a=(float(i)+1.)/float(steps);
-    float end=ds*mix(a*a,a,.52);
+    float end=ds*mix(a*a,a,.28);
     float s=.5*(last+end);
-    occ+=min(4.,density(p+sun*s,max(foot,.13*(end-last)),true)*(end-last));
+    occ+=min(4.,density(p+sun*s,max(foot,.29*(end-last)),true)*(end-last));
     if(occ>5.2)break;
     last=end;
   }
@@ -230,21 +259,34 @@ float shadow(vec3 p, float h, float u, int steps,float foot){
 // Integrate both particle populations along the same ray. Cloud shadows
 // modulate low-altitude in-scattering even at points in clear air.
 void lower(inout Ray ray,vec3 ro,vec3 rd,float start,float end){
-  const int count=64;
-  float ds=(end-start)/float(count);
+  // Resolve the same density at telephoto scale. Pick the spacing from
+  // projected kilometers per pixel, regardless of interaction state.
+  float zoom=1.-smoothstep(.014,.16,pixelSize*altitude);
+  float count=88.+168.*zoom;
+  // A quadratic change of variable resolves low, shallow cloud even at
+  // long focal lengths. Return to uniform path length at the limb.
+  float bend=.77*smoothstep(.04,.4,-dot(rd,normalize(ro+rd*end)));
+  float scale=(end-start)/count;
   float occ=1., mu=0.;
   vec3 direct=vec3(0.);
   float ambient=0.;
   float source=.14+.137*hg(muView,.61)+.10*hg(muView,-.32);
-  float stepAir=min(4.,float(count));
-  for(int j=0;j<64;j++){
-    if(ray.trans.r<.004)break;
-    float t=start+(float(j)+.5)*ds;
+  for(int j=0;j<256;j++){
+    float left=count-float(j);
+    if(left<=0. || ray.trans.r<.004)break;
+    float u=float(j)/count;
+    float begin=start+float(j)*scale*(1.+bend*(1.-u));
+    float portion=min(1.,left);
+    float ds=portion*scale*(1.+bend*(1.-2.*u-portion/count));
+    // A fixed low discrepancy sequence breaks up coherent slices on
+    // shallow rays. Every pixel traverses the same ordered intervals.
+    float t=begin+(.32+.36*fract(float(j)*.618034))*ds;
     vec3 p=ro+rd*t;
-    float foot=max(.17*ds,pixelSize*t*.81);
+    float foot=max(.41*ds,pixelSize*t*.84);
     if(j%4==0){
-      float len=min(stepAir,float(count-j))*ds;
-      vec3 mid=ro+rd*(start+float(j)*ds+.5*len);
+      float group=min(4.,left);
+      float len=group*scale*(1.+bend*(1.-2.*u-group/count));
+      vec3 mid=ro+rd*(begin+.5*len);
       float a=max(.0,length(mid)-R);
       mu=dot(normalize(mid),sun);
       ambient=smoothstep(-.11,.21,mu);
@@ -309,15 +351,14 @@ vec3 surface(vec3 p,vec3 rd,float footprint){
   vec3 n=normalize(p);
   vec2 uv=atlas(n);
   float u=dot(n,sun), v=max(.025,dot(n,-rd));
-  float l=max(0.,log2(footprint/4.89));
+  float l=globeLod(n,footprint);
   vec3 land=textureLod(landMap,uv,l).rgb;
   vec3 props=textureLod(normals,uv,max(l-1.,0.)).rgb;
   Material base=Material(pow(land,vec3(2.08))*vec3(.78,.77,.76),
                          vec3(.0009,.013,.043),textureLod(oceans,uv,l).r);
   float density=0.;
   float cosine=max(.08,length(n.xz));
-  // Use atan with both coordinates to retain precision close to the poles.
-  float lat=atan(n.y,cosine);
+  float lat=(.5-uv.y)*PI;
   if(detail>0.){
     vec2 ll=vec2(uv.x*360.-180.,lat*180./PI);
     vec2 coord=(ll-rect.xy)/(rect.zw-rect.xy);
@@ -346,7 +387,7 @@ vec3 surface(vec3 p,vec3 rd,float footprint){
     if(farView<1.)ao=shadow(p,0.,u,20,footprint);
     if(farView>0.){
       vec3 q=normalize(p+sun*(4./max(.06,u)));
-      float distant=exp(-textureLod(deck,atlas(q),l).r*amount*3.5);
+      float distant=exp(-textureLod(deck,atlas(q),weatherLod(q,footprint)).r*amount*3.5);
       ao=mix(ao,distant,farView);
     }
   }
@@ -370,12 +411,9 @@ vec3 surface(vec3 p,vec3 rd,float footprint){
   return result;
 }
 
-vec3 distantCloud(vec3 p,vec3 rd,float footprint){
+vec3 distantCloud(vec3 p,float cloud,float lod){
   vec3 n=normalize(p);
   float mu=dot(n,sun);
-  vec2 uv=atlas(n);
-  float lod=max(0.,log2(footprint/4.89));
-  float cloud=textureLod(deck,uv,lod).r;
   float neighbor=textureLod(deck,atlas(normalize(p+sun*11.)),lod).r;
   float shape=clamp(.95+(cloud-neighbor)*1.25,.48,1.35);
   return (vec3(.111,.15,.205)*smoothstep(-.11,.29,mu)
@@ -444,10 +482,10 @@ vec3 simulate(vec3 rd,float pixel){
       upper(distant,eye,rd,entry,top,hit?4:14);
       if(shell.y>0.){
         vec3 p=eye+rd*top;
-        float lod=max(0.,log2(pixel*top/4.89));
+        float lod=weatherLod(normalize(p),pixel*top);
         float c=textureLod(deck,atlas(normalize(p)),lod).r;
         float a=1.-exp(-3.3*pow(c,1.38)*amount);
-        distant.light+=distant.trans*distantCloud(p,rd,pixel*top)*a;
+        distant.light+=distant.trans*distantCloud(p,c,lod)*a;
         distant.trans*=1.-a;
         upper(distant,eye,rd,top,stop,hit?3:14);
       }
