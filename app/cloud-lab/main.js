@@ -323,7 +323,7 @@ function scoreTable() {
   $('finding').textContent =
     (group
       ? subset === 'audit'
-        ? 'Across six new passes near Tahiti and in the Gulf of Alaska that we added after fixing the renderer settings'
+        ? 'Across six new passes near Tahiti and in the Gulf of Alaska'
         : 'Across 11 scenes from three regions excluded from training'
       : 'For this ' +
         { test: 'held-out', dev: 'validation', train: 'training', audit: 'new' }[scene.split] +
