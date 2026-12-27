@@ -20,6 +20,8 @@ Use `?view=descent` to open the flight, or `?view=descent&t=13` to pause it 13 s
 
 Open [Clouds from orbit](app/clouds/index.html) at `/clouds/` to compare the same 50 km square in four satellite images. Select a point to zoom all four views. Change the GOES time to compare a nearby scan with each overpass, or play the hour around the flight. The page works offline and does not change the simulator's weather.
 
+After [preparing the regional data](scripts/satellite/README.md), open **Cloud lab** at `/cloud-lab/` to compare 42 GOES-18 reconstructions with overlapping Sentinel-2C images. The lab has its own WebGL renderer, 3D drift preview and held-out measurements. It leaves the global tour unchanged.
+
 Open **Adjust → Explore a city** for fourteen independent 420 km views. Direct links use the city key, such as `?city=rome`, `?city=new-york`, `?city=tokyo` or `?city=cape-town`. The complete list is in `app/places.js`. The camera centers each city with illustrative daylight. The initial maps are bundled, so the city menu also works offline. Starting the demo from a city returns to the whole Earth.
 
 ## Controls
