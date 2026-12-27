@@ -8,6 +8,10 @@ import { coverage, mosaic, footprint } from './tiles.js'
 const SIZES = [24, 96, 384, 1536, 6144, 24576]
 const LEVELS = SIZES.length
 const PEAK = 256
+// Two more layers than levels. A level that moves is drawn into a spare one and
+// dissolves in, so detail never appears or leaves at once.
+const SPARE = 2
+const DISSOLVE = 480
 const neutral = scenes[0]
 const TOP = 14.2
 const image2D = ['transMap', 'bounceMap', 'wave0', 'wave1', 'wave2', 'landMap', 'oceans', 'normals', 'tile', 'localMap', 'oldMap']
@@ -157,7 +161,7 @@ void main(){
   }
   float w=.12+.006*s.y;
   float up=dot(zenith(eye),sun);
-  solarDisk=solar(height,up)*(height<14.?smoothstep(-w,w,height-s.x):1.);
+  solarDisk=solar(height,up)*mix(smoothstep(-w,w,height-s.x),1.,smoothstep(12.,20.,height));
   if(height>AIR){
     // From space the light passes the air twice around its lowest point.
     float low=length(cross(eye+vec3(0.,R,0.),sun))-R;
@@ -212,16 +216,17 @@ void main(){
   texture('transMap', gl.TEXTURE_2D, gl.RGBA16F, [512, 128])
   texture('bounceMap', gl.TEXTURE_2D, gl.RGBA16F, [64, 32])
   texture('rawMap', array, gl.RGBA16F, FIELD, { layers: 1, linear: false })
-  texture('fieldMap', array, gl.RGBA16F, FIELD, { layers: LEVELS })
-  texture('weatherMap', array, gl.RGBA16F, WEATHER, { layers: LEVELS, mip: true })
-  texture('veilMap', array, gl.RGBA16F, WEATHER, { layers: LEVELS })
+  const LAYERS = LEVELS + SPARE
+  texture('fieldMap', array, gl.RGBA16F, FIELD, { layers: LAYERS })
+  texture('weatherMap', array, gl.RGBA16F, WEATHER, { layers: 1, mip: true })
+  texture('veilMap', array, gl.RGBA16F, WEATHER, { layers: LAYERS })
   texture('peakMap', array, gl.R16F, PEAK, { layers: 1, linear: false })
   const strips = [maps.peakMap]
   texture('peakMap', array, gl.R16F, PEAK, { layers: 1, linear: false })
   strips.push(maps.peakMap)
-  texture('peakMap', array, gl.R16F, PEAK, { layers: LEVELS, linear: false })
-  texture('shadeMap', array, gl.RG16F, SHADE, { layers: LEVELS })
-  texture('previous', array, gl.RG16F, SHADE, { layers: LEVELS })
+  texture('peakMap', array, gl.R16F, PEAK, { layers: LAYERS, linear: false })
+  texture('shadeMap', array, gl.RG16F, SHADE, { layers: LAYERS })
+  texture('previous', array, gl.RG16F, SHADE, { layers: LAYERS })
   const scratch = maps.previous
   for (let i = 0; i < 3; i++) texture('wave' + i, gl.TEXTURE_2D, gl.RGBA16F, 512, { mip: true, wrap: true })
   texture('blank', gl.TEXTURE_2D, gl.RGBA8, 1)
@@ -229,6 +234,12 @@ void main(){
   const fbo = gl.createFramebuffer()
   const empty = gl.createVertexArray()
   const windows = SIZES.map((size) => [1e9, 1e9, size, size / FIELD])
+  const older = windows.map((w) => w.slice())
+  const layers = SIZES.map((_, i) => i),
+    oldLayers = SIZES.map(() => -1),
+    started = SIZES.map(() => -1e9),
+    fades = SIZES.map(() => 1)
+  const spare = Array.from({ length: SPARE }, (_, i) => LEVELS + i)
   const state = { haze: 1, world: frame(0, 0) }
   function bind() {
     slots.forEach((name, i) => {
@@ -243,6 +254,10 @@ void main(){
     const { program, loc } = programs[name]
     gl.useProgram(program)
     if (loc.levels) gl.uniform4fv(loc.levels, windows.flat())
+    if (loc.layers) gl.uniform1fv(loc.layers, layers)
+    if (loc.fade) gl.uniform1fv(loc.fade, fades)
+    if (loc.old) gl.uniform4fv(loc.old, older.flat())
+    if (loc.oldLayer) gl.uniform1fv(loc.oldLayer, oldLayers)
     if (loc.sun) gl.uniform3fv(loc.sun, state.sun)
     if (loc.world) gl.uniformMatrix3fv(loc.world, false, state.world)
     if (loc.haze) gl.uniform1f(loc.haze, state.haze)
@@ -298,6 +313,7 @@ void main(){
 
   // Draw the clouds of one level from the control maps.
   function grow(level) {
+    const slot = layers[level]
     const pass = (name, size, outputs, more = {}) => {
       const l = use(name)
       gl.uniform1f(l.layer, level)
@@ -307,7 +323,7 @@ void main(){
       target(size, outputs)
       return l
     }
-    const l = pass('weather', WEATHER, [[maps.weatherMap, level]], {
+    const l = pass('weather', WEATHER, [[maps.weatherMap, 0]], {
       guidance: state.guidance,
       amount: state.amount,
       relief: state.relief,
@@ -321,7 +337,7 @@ void main(){
     gl.generateMipmap(array)
     pass('field', FIELD, [[maps.rawMap, 0]])
     triangle()
-    pass('slope', FIELD, [[maps.fieldMap, level]])
+    pass('slope', FIELD, [[maps.fieldMap, slot]])
     triangle()
     attach('peakMap', strips[1])
     pass('peak', PEAK, [[strips[0], 0]], { axis: 0 })
@@ -330,17 +346,18 @@ void main(){
     pass('peak', PEAK, [[strips[1], 0]], { axis: 1 })
     triangle()
     attach('peakMap', strips[1])
-    pass('peak', PEAK, [[maps.peakMap, level]], { axis: 2 })
+    pass('peak', PEAK, [[maps.peakMap, slot]], { axis: 2 })
     triangle()
     attach('peakMap')
-    pass('veil', WEATHER, [[maps.veilMap, level]])
+    pass('veil', WEATHER, [[maps.veilMap, slot]])
     triangle()
   }
-  function shadows() {
+  function shadows(only) {
     const l = use('shade')
     gl.uniform1f(l.reach, state.reach)
     const steps = Math.log2(SHADE)
     for (let level = LEVELS - 1; level >= 0; level--) {
+      if (windows[level][0] > 1e8 || (only && !only.includes(level))) continue
       gl.uniform1f(l.layer, level)
       let from = scratch, to = maps.shadeMap
       for (let i = -1; i <= steps; i++) {
@@ -352,14 +369,14 @@ void main(){
         gl.uniform1f(l.first, i < 0 ? 1 : 0)
         gl.uniform1f(l.final, last ? 1 : 0)
         gl.uniform1f(l.stride, 2 ** Math.max(0, i))
-        target(SHADE, [[to, level]])
+        target(SHADE, [[to, layers[level]]])
         triangle()
         ;[from, to] = [to, from]
       }
       // Passes = steps + 2. Copy the result so both arrays hold it.
       gl.readBuffer(gl.COLOR_ATTACHMENT0)
       attach('previous', to)
-      gl.copyTexSubImage3D(array, 0, 0, 0, level, 0, 0, SHADE, SHADE)
+      gl.copyTexSubImage3D(array, 0, 0, 0, layers[level], 0, 0, SHADE, SHADE)
     }
     attach('previous', scratch)
     attach('shadeMap')
@@ -417,9 +434,15 @@ void main(){
       guidance: opts.guidance ?? 1,
     })
     const key = [view.world, state.amount, state.relief, state.drift, state.guidance, view.id].join()
-    if (key !== weather) {
+    const fresh = key !== weather
+    if (fresh) {
       state.world = view.world
-      windows.forEach((w) => (w[0] = w[1] = 1e9))
+      windows.forEach((w, level) => {
+        w[0] = w[1] = 1e9
+        if (oldLayers[level] >= 0) spare.push(oldLayers[level])
+        oldLayers[level] = -1
+        fades[level] = 1
+      })
       // The patch of the open photograph lies on top of any it overlaps.
       state.patches = patches
         .map((p, layer) => ({ ...p, layer, frame: frame(p.lat, p.lon, p.heading) }))
@@ -427,7 +450,19 @@ void main(){
       weather = key
     }
     const points = footprints(view)
-    let moved = false
+    const now = opts.now ?? performance.now()
+    // A live view changes at most one level per frame. A still is complete at once.
+    const live = opts.live && !fresh
+    const moved = []
+    let waiting = false
+    fades.forEach((_, level) => {
+      const k = live ? clamp((now - started[level]) / DISSOLVE, 0, 1) : 1
+      fades[level] = k * k * (3 - 2 * k)
+      if (k === 1 && oldLayers[level] >= 0) {
+        spare.push(oldLayers[level])
+        oldLayers[level] = -1
+      }
+    })
     windows.forEach((w, level) => {
       const size = w[2]
       // Take the finest areas first until the window is full.
@@ -443,19 +478,36 @@ void main(){
       const half = size * 0.485
       const inside = box[0] > w[0] - half && box[2] < w[0] + half && box[1] > w[1] - half && box[3] < w[1] + half
       if (inside) return
+      if (live) {
+        if (moved.length || !spare.length || fades[level] < 1) {
+          waiting = true
+          return
+        }
+        older[level] = w.slice()
+        // A level that was not in use yet dissolves from the coarser one.
+        const empty = w[0] > 1e8
+        const slot = layers[level]
+        layers[level] = spare.pop()
+        if (empty) spare.push(slot)
+        oldLayers[level] = empty ? -1 : slot
+        started[level] = now
+        fades[level] = 0
+      }
       // Texels stay on a fixed grid, so a moving window never changes a cloud.
       const snap = (size / FIELD) * 32
       w[0] = Math.round((box[0] + box[2]) / 2 / snap) * snap
       w[1] = Math.round((box[1] + box[3]) / 2 / snap) * snap
       grow(level)
-      moved = true
+      moved.push(level)
     })
     // Shadows reach 44 km below the cloud tops and 4,000 km from above them.
     const u = clamp((view.height - 8) / 9, 0, 1)
     state.reach = 44 * (4000 / 44) ** (u * u * (3 - 2 * u))
     const sunKey = [...view.sun.map((v) => v.toFixed(5)), state.reach.toFixed(1)].join()
-    if (moved || sunKey !== shaded) shadows()
+    if (sunKey !== shaded || (moved.length && !live)) shadows()
+    else if (moved.length) shadows(moved)
     shaded = sunKey
+    return waiting || fades.some((k) => k < 1)
   }
   let sea
   function waves(time) {
@@ -556,7 +608,7 @@ void main(){
     gl.bindVertexArray(empty)
     gl.disable(gl.BLEND)
     bind()
-    prepareClouds(view, opts)
+    const changing = prepareClouds(view, opts)
     // Waves are too small to see from orbit. Their statistics still set the glint.
     waves(view.height < 60 ? (view.time ?? 0) : 0)
     target(1, [])
@@ -585,6 +637,7 @@ void main(){
     for (const [name, value] of Object.entries(values)) gl.uniform1f(l[name], value)
     triangle()
     gl.bindVertexArray(null)
+    return changing
   }
 
   // The recorded flight supplies its own camera, Sun and film.
@@ -659,7 +712,7 @@ void main(){
     const [exposure, haze, roughness, glint] = s.film
     const away = clamp((cam[2] - 480) / 4000, 0, 1)
     const mix = (a, b) => a + (b - a) * away
-    draw(
+    const changing = draw(
       {
         ...localView(cam, world),
         id: s.id,
@@ -682,7 +735,7 @@ void main(){
       },
       opts,
     )
-    return fade < 1
+    return changing || fade < 1
   }
   const debug = gl.getExtension('WEBGL_debug_renderer_info')
   const software =

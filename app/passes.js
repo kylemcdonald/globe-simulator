@@ -128,7 +128,7 @@ vec3 kept(float period,float texel){
 }
 float shallow(vec3 home,vec4 c,float texel,out float blur){
   // Slow bends carry every scale along and hide the period of the volume.
-  home+=((noiseAt(home+.11,410.,texel)-.5)*70.+(noiseAt(home+.67,97.,texel)-.5)*17.)/R;
+  home+=((noiseAt(home+.11,410.,texel)-.5)*26.+(noiseAt(home+.67,97.,texel)-.5)*5.)/R;
   vec3 broad=noiseAt(home+.37,31.,texel),mid=noiseAt(home,14.3,texel),fine=noiseAt(home+.21,5.3,texel);
   // Rolls along the wind: noise averaged down the stream keeps only its cross-wind part.
   vec3 wind=windAt(home);float roll=0.,ripple=0.;
@@ -137,17 +137,17 @@ float shallow(vec3 home,vec4 c,float texel,out float blur){
     ripple+=noiseAt(home+wind*(float(i)*1.5/R),9.1,texel).z*.2-.1;
   }
   float grain=mix(1.,.55,smoothstep(.45,.95,c.r)*(1.-c.a));
-  float wide=mix(3.4,2.4,c.a),wave=mix(1.4,4.5,c.a);
-  float energy=(broad.z-.5)*wide+roll*4.5+ripple*wave
+  float wide=mix(3.4,2.4,c.a),wave=mix(.5,2.6,c.a);
+  float energy=(broad.z-.5)*wide+roll*3.6+ripple*wave
     +grain*((mid.x-.703)*2.6+(mid.y-.71)*4.6+(fine.x-.703)*4.2+(fine.y-.71)*4.4+(fine.z-.5)*1.4);
   vec3 a=1.-kept(31.,texel),b=1.-kept(14.3,texel),d=1.-kept(5.3,texel);
-  float lost=.0064*sq(wide)*a.z+.0021*20.*(1.-kept(26.,texel).z)+.0021*sq(wave)*(1.-kept(9.1,texel).z)
+  float lost=.0064*sq(wide)*a.z+.0021*13.*(1.-kept(26.,texel).z)+.0021*sq(wave)*(1.-kept(9.1,texel).z)
     +sq(grain)*(.0151*6.8*b.x+.0143*21.2*b.y+.0151*17.6*d.x+.0143*19.4*d.y+.0064*2.*d.z);
   blur=sqrt(lost);
   return energy-.68*mix(.75,1.,grain)*log((1.-min(c.r,.985))/max(c.r,.002));
 }
 // Mean cover of a texel, from the energy it resolves and the spread it does not.
-float share(float energy,float blur){return 1./(1.+exp(-clamp((energy-.22)/(.59*blur+.05),-30.,30.)));}
+float share(float energy,float blur){return 1./(1.+exp(-clamp((energy-.50)/(.59*blur+.05),-30.,30.)));}
 `
 
 // Weather at the scale of one level: the painted controls, plus what they leave open.
@@ -195,7 +195,7 @@ void main(){
   float cells=noiseAt(n,150.,foot).y,meso=noiseAt(n+.13,64.,foot).z,wide=noiseAt(n+.41,420.,foot).z;
   float uneven=(meso-.5)*1.1+(wide-.5)*.8+(cells-.71)*.5*(1.-c.a);
   float free=c.r*(1.-c.r)*4.*extra;
-  c.r=sat(c.r+uneven*free*.62);
+  c.r=sat(c.r+uneven*free*.85);
   c.b=sat(c.b*(1.+(wide-.5)*.9*extra));
   // Deep convection: a few towers per storm, each with its own crown of ice.
   if(extra>.01&&c.r+c.b>.02&&foot<14.){
@@ -235,7 +235,7 @@ export const field = lattice + `
 uniform sampler2DArray weatherMap;
 uniform float layer,resolution,drift;
 out vec4 frag;
-vec4 near(vec2 m,float lod){vec4 w=levels[int(layer)];return textureLod(weatherMap,vec3((m-w.xy)/w.z+.5,layer),lod);}
+vec4 near(vec2 m,float lod){vec4 w=levels[int(layer)];return textureLod(weatherMap,vec3((m-w.xy)/w.z+.5,0.),lod);}
 // Height of the smooth core that carries the turrets of a deep cloud.
 float core(vec4 c){return max(0.,c.g-BASE)*smoothstep(2.6,5.5,c.g)*(1.-.8*c.a)*smoothstep(.22,.92,c.r)*.86;}
 void main(){
@@ -354,7 +354,7 @@ uniform sampler2DArray weatherMap;
 uniform sampler2D cirrusMap;
 uniform float layer,resolution,drift;
 out vec4 frag;
-vec4 near(vec2 m,float lod){vec4 w=levels[int(layer)];return textureLod(weatherMap,vec3((m-w.xy)/w.z+.5,layer),lod);}
+vec4 near(vec2 m,float lod){vec4 w=levels[int(layer)];return textureLod(weatherMap,vec3((m-w.xy)/w.z+.5,0.),lod);}
 void main(){
   vec4 w=levels[int(layer)];
   vec2 m=w.xy+(gl_FragCoord.xy/resolution-.5)*w.z;
@@ -431,9 +431,9 @@ void main(){
   vec4 w=levels[int(layer)];
   float n=float(textureSize(previous,0).x);
   vec2 uv=gl_FragCoord.xy/n,m=w.xy+(uv-.5)*w.z;
-  if(first>.5){vec4 f=textureLod(fieldMap,vec3(uv,layer),0.);// Shallow, translucent cloud casts no hard shadow.
-    float top=max(f.x,f.z)+MIDDLE;frag=vec4(mix(-1.,top,smoothstep(.2,.8,top-BASE)),0.,0.,1.);return;}
-  vec2 here=texelFetch(previous,ivec3(gl_FragCoord.xy,layer),0).xy;
+  if(first>.5){vec4 f=textureLod(fieldMap,vec3(uv,layers[int(layer)]),0.);// Shallow, translucent cloud casts no hard shadow.
+    float top=max(f.x,f.z)+MIDDLE;frag=vec4(mix(-1.,top,smoothstep(.06,.4,top-BASE)),0.,0.,1.);return;}
+  vec2 here=texelFetch(previous,ivec3(gl_FragCoord.xy,layers[int(layer)]),0).xy;
   if(final>.5){
     // Occluders outside of this window come from the next larger one.
     if(int(layer)<LEVELS-1){
@@ -442,14 +442,14 @@ void main(){
       float d=min(q.x,q.y)*w.z/k;vec4 next=levels[int(layer)+1];
       vec2 far=(toward(m,d)-next.xy)/next.z+.5;
       if(max(abs(far.x-.5),abs(far.y-.5))<.5){
-        vec2 s=textureLod(shadeMap,vec3(far,layer+1.),0.).xy;s=shift(m,s,d);
+        vec2 s=textureLod(shadeMap,vec3(far,layers[int(layer)+1]),0.).xy;s=shift(m,s,d);
         here=farther(here,s);
       }
     }
   }else{
     float d=stride*w.z/n/stretch(m);vec2 at_=(toward(m,d)-w.xy)/w.z+.5;
     if(max(abs(at_.x-.5),abs(at_.y-.5))<.5){
-      vec2 s=textureLod(previous,vec3(at_,layer),0.).xy;s=shift(m,s,d);
+      vec2 s=textureLod(previous,vec3(at_,layers[int(layer)]),0.).xy;s=shift(m,s,d);
       here=farther(here,s);
     }
   }

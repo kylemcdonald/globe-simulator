@@ -11,11 +11,15 @@ const float MIDDLE=6.; // Stored heights are relative, for finer half floats.
 const int LEVELS=6;
 uniform mat3 world;
 uniform vec4 levels[LEVELS]; // center x, center z, size, texel
+// Layer of each level in the texture arrays, and the map that it is replacing.
+uniform float layers[LEVELS],fade[LEVELS],oldLayer[LEVELS];
+uniform vec4 old[LEVELS];
 uniform sampler2DArray fieldMap, peakMap, shadeMap;
 uniform sampler2D transMap, bounceMap;
 uniform sampler3D noiseMap;
 uniform vec3 sun;
 uniform float haze;
+vec3 place(int l,vec2 m){return vec3((m-levels[l].xy)/levels[l].z+.5,layers[l]);}
 float sat(float x){return clamp(x,0.,1.);}
 float sq(float x){return x*x;}
 float altitude(vec3 p){

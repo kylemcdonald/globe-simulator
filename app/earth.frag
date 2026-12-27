@@ -17,24 +17,39 @@ float pixel, jitter;
 
 // ---------------------------------------------------------------- fields
 float scaleOf(float foot){return clamp(log2(max(foot,1.e-6)/levels[0].w)*.5,0.,float(LEVELS-1));}
-vec3 place(int l,vec2 m){return vec3((m-levels[l].xy)/levels[l].z+.5,float(l));}
 float inside(vec3 c){vec2 q=abs(c.xy-.5);return sat((.495-max(q.x,q.y))*16.);}
+// One level, dissolving from the map it replaces. Returns how much it may be trusted.
+float one(sampler2DArray map,int l,vec2 m,out vec4 a){
+  vec3 c=place(l,m);float w=inside(c),k=fade[l];
+  if(l==LEVELS-1)w=1.;
+  if(k>=1.){a=textureLod(map,c,0.);return w;}
+  vec3 d=vec3((m-old[l].xy)/old[l].z+.5,oldLayer[l]);
+  float v=oldLayer[l]<0.?0.:l==LEVELS-1?1.:inside(d);w*=k;v*=1.-k;
+  a=w+v>0.?(w*textureLod(map,c,0.)+v*textureLod(map,d,0.))/(w+v):vec4(0.);
+  return w+v;
+}
 vec4 sampleLevels(sampler2DArray map,vec2 m,float foot){
   float want=scaleOf(foot*stretch(m));
   int l=int(want);
   for(int i=0;i<LEVELS-1;i++){
     if(l>=LEVELS-1)break;
-    vec3 c=place(l,m);float w=inside(c)*(1.-max(0.,want-float(l)));
+    vec4 a;float w=one(map,l,m,a)*(1.-max(0.,want-float(l)));
     if(w>0.){
-      vec4 a=textureLod(map,c,0.);
-      return w<1.?mix(textureLod(map,place(l+1,m),0.),a,w):a;
+      if(w<1.){vec4 b;float v=one(map,l+1,m,b);if(v<1.&&l+2<LEVELS){vec4 c;one(map,l+2,m,c);b=mix(c,b,v);}a=mix(b,a,w);}
+      return a;
     }
     l++;
   }
-  return textureLod(map,place(LEVELS-1,m),0.);
+  vec4 a;one(map,LEVELS-1,m,a);return a;
 }
 // Fraction of the solar disk that clears the clouds between a point and the Sun.
 float sunlit(vec2 m,float h,float foot){
+  if(h<BASE){
+    // Clouds float. Below their base, ask where the ray to the Sun enters the layer.
+    vec3 n=normalAt(m);float mu=dot(n,sun);
+    vec3 q=n*h+vec3(n.x*R,-R*dot(m,m)/(2.*R*R)/(1.+dot(m,m)/(4.*R*R)),n.z*R)+sun*min(60.,(BASE-h)/max(.012,mu));
+    m=ground(q);h=BASE;
+  }
   vec2 s=sampleLevels(shadeMap,m,max(foot,.012)).xy;
   float w=.13+.015*s.y+min(foot*.4,2.);
   return mix(1.,smoothstep(-w,w,h-s.x),shadows);
@@ -112,7 +127,7 @@ vec3 cloudLight(vec3 p,vec2 m,float h,float size,float crease,float foot,float c
   float depth_=sat((h-BASE)/max(size,.2));
   vec3 beam=mix(solar(h,mu),vec3(dot(solar(h,mu),vec3(.3,.5,.2))),.3);
   vec3 lit=vec3(0.);
-  vec2 far=vec2(1.,0.);
+  vec2 far=vec2(1.,0.);float hollow=1.;
   {
     vec3 q=p+sun*max(.6,foot);float a=altitude(q);vec2 g=ground(q);
     vec2 s=sampleLevels(shadeMap,g,max(foot,.05)).xy;
@@ -138,15 +153,18 @@ vec3 cloudLight(vec3 p,vec2 m,float h,float size,float crease,float foot,float c
   }
   if(coarse>0.){
     float e=max(foot*1.3,levels[0].w);
-    float x=sampleLevels(fieldMap,m+vec2(e,0.),foot).x-sampleLevels(fieldMap,m-vec2(e,0.),foot).x;
-    float z=sampleLevels(fieldMap,m+vec2(0.,e),foot).x-sampleLevels(fieldMap,m-vec2(0.,e),foot).x;
+    float a=sampleLevels(fieldMap,m+vec2(e,0.),foot).x,b=sampleLevels(fieldMap,m-vec2(e,0.),foot).x;
+    float c=sampleLevels(fieldMap,m+vec2(0.,e),foot).x,d=sampleLevels(fieldMap,m-vec2(0.,e),foot).x;
+    float x=a-b,z=c-d,sum=a+b+c+d;
     vec3 n=normalize(zenith(p)-(vec3(1.,0.,0.)*clamp(x,-3.,3.)+vec3(0.,0.,1.)*clamp(z,-3.,3.))/(2.*e/stretch(m)));
     float face=max(0.,dot(n,sun)+.10)/1.10;
-    lit=mix(lit,vec3(.030+.27*face+.10*hg(cosine,.55)+.30*hg(cosine,.72)*exp(-size*1.4))*far.x+.02*far.y,coarse);
+    lit=mix(lit,vec3(.020+.225*face+.10*hg(cosine,.55)+.30*hg(cosine,.72)*exp(-size*1.4))*far.x+.02*far.y,coarse);
+    // Hollows between clouds see less of the sky and of their bright neighbors.
+    hollow=clamp(1.+(4.*(size+BASE-MIDDLE)-sum)*.22/e,.55,1.15);lit*=mix(1.,hollow,coarse);
   }
   lit*=.55+.55*(1.-exp(-size*.95));
   // The sky lights every side. Furrows and the shaded base receive only a little less.
-  float open=mix(1.,clamp(.92+.55*crease,.62,1.18),1.-coarse);
+  float open=mix(hollow,clamp(.92+.55*crease,.62,1.18),1.-coarse);
   vec3 sky=skylight(h,mu)*(.50+.50*smoothstep(0.,.9,depth_))*open;
   // Light returned by the sea and the haze below.
   sky+=beam*max(0.,mu+.08)*.035*(1.-depth_);
@@ -190,6 +208,11 @@ Clouds march(vec3 ro,vec3 rd,float end){
       vec3 q=place(l,m);
       if(inside(q)>0.||l==LEVELS-1){
         vec2 peak=textureLod(peakMap,q,0.).xy;
+        if(fade[l]<1.&&oldLayer[l]>=0.){
+          // Until the old map is gone, its clouds count too.
+          vec3 o=vec3((m-old[l].xy)/old[l].z+.5,oldLayer[l]);
+          peak.x=inside(o)>0.?max(peak.x,textureLod(peakMap,o,0.).x):20.;
+        }
         if(h>peak.x){
           float across=levels[l].z/256.*.95/(slope*s);
           before=t;
@@ -271,9 +294,9 @@ void crowd(inout Clouds c,vec3 ro,vec3 rd,float end){
   float a=1.-pow(1.-min(.97,v.y),1./max(.3,across));
   float d=max(4.,foot*1.6);
   float relief=v.z-sampleLevels(veilMap,m+normalize(sun.xz+1.e-5)*d,foot).z;
-  float shade=clamp(1.+relief*2.2,.45,1.5);
-  float lit=mix(1.,sunlit(m,max(H+1.,BASE+v.z+.4),foot),.8);
-  vec3 light=solar(H,mu)*(.05+.21*max(0.,mu)+.10*hg(dot(rd,sun),.5))*shade*lit+skylight(H,mu)*.42;
+  float shade=clamp(1.+relief*1.9,.45,1.35);
+  float lit=mix(1.,sunlit(m,max(H+1.,BASE+v.z+.4),foot),.55);
+  vec3 light=solar(H,mu)*(.035+.19*max(0.,mu)+.10*hg(dot(rd,sun),.5))*shade*lit+skylight(H,mu)*.42;
   over(c,light,a*.96,t);
 }
 
@@ -479,7 +502,9 @@ vec3 surface(vec3 ro,vec3 rd,inout float t){
   vec3 glint=light*lit*D*F*mask/(4.*max(.045,grazing))*smoothstep(-.02,.01,mu)*(1.+1.6*(1.-smoothstep(4.,14.,height)))*glint;
   float fresnel=.02+.98*pow(1.-v,5.)/(1.+22.*sqrt(rough));
   vec3 mirror=reflect(rd,n);mirror=normalize(mirror-up*min(0.,dot(mirror,up)-.03)+up*sqrt(rough)*.55);
-  vec3 sky=height<25.?skyGlow(p+up*.002,mirror):ambient*.9;
+  // The traced sky matters near the sea. Ease into its average on the way up.
+  float high=smoothstep(12.,60.,height);
+  vec3 sky=ambient*.9;if(high<1.)sky=mix(skyGlow(p+up*.002,mirror),sky,high);
   sky*=mix(vec3(1.),vec3(.72,.66,.62),1.-smoothstep(.02,.2,dot(mirror,up)));
   vec3 body=ground_.sea*(light*lit*max(0.,mu)*1.3+ambient*1.35);
   float foam=smoothstep(-7.,-1.,shore)*smoothstep(.45,.7,textureLod(noiseMap,vec3(m*.035,seaTime*.02),0.).x+.2*sin(shore*.8+seaTime));
