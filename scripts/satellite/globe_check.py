@@ -77,7 +77,7 @@ def run(page, url):
     location = idle()
     assert location["km"] == 24 and {"8", "32"} <= tiles, (location, tiles)
     assert page.inner_text("#kind") == "Procedural detail"
-    assert "scene=descent" in page.get_attribute("#labLink", "href")
+    assert "matched" in page.get_attribute("#compare", "class")
     first = shot()
     page.keyboard.down("Space")
     idle()
@@ -138,8 +138,92 @@ def run(page, url):
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     page.click("#about")
     assert page.is_visible("#help")
+    page.keyboard.press("Escape")
+    comparisons(page)
     print(
         "GOES controls, both streaming levels, saved state, cursor anchor, antimeridian, global fallback and mobile controls passed."
+    )
+
+
+def comparisons(page):
+    def settled():
+        page.wait_for_selector("#observation:visible")
+        page.wait_for_function(
+            """() => /Simulation|Smooth model/.test(document.querySelector('#modelLabel').textContent)"""
+        )
+        page.wait_for_timeout(710)
+        assert page.evaluate("""() => {
+          const c=document.querySelector('#atlas'), r=document.querySelector('#observation')
+          return c.width===r.width && c.width>0 && c.getContext('webgl2').getError()===0
+        }""")
+        return {k: v[0] for k, v in parse_qs(urlsplit(page.url).query).items()}
+
+    def frames():
+        return page.evaluate(
+            "['atlas','observation'].map(id=>document.getElementById(id).toDataURL())"
+        )
+
+    page.click("#compare")
+    state = settled()
+    assert state["compare"] == "descent" and float(state["km"]) == 24
+    for selector in ["#modelPane", "#observedPane", "#pairSeed", "#backToGlobe"]:
+        box = page.locator(selector).bounding_box()
+        assert (
+            box["x"] >= 0
+            and box["x"] + box["width"] <= 390
+            and box["y"] + box["height"] <= 844
+        )
+    page.set_viewport_size({"width": 1200, "height": 800})
+    page.click("#closer")
+    assert float(settled()["km"]) == 12
+    first = frames()
+    page.click("#pairSeed")
+    settled()
+    second = frames()
+    assert first[0] != second[0] and first[1] == second[1]
+    page.click("#pairDetail")
+    assert settled()["detail"] == "0"
+    page.click("#pairDetail")
+    settled()
+    for selector in ("#observedPane", "#modelPane"):
+        box = page.locator(selector).bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + box["width"] / 8, y - 24, steps=4)
+        page.mouse.up()
+        state = settled()
+        changed = frames()
+        assert all(a != b for a, b in zip(second, changed))
+        second = changed
+    assert abs(float(state["x"]) + 3) < 0.02 and float(state["y"]) < 0
+    page.reload()
+    assert settled() == state
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(720)
+    assert (
+        page.is_visible("#controls")
+        and float(parse_qs(urlsplit(page.url).query)["km"][0]) == 12
+    )
+    page.click("#compare")
+    restored = settled()
+    assert all(
+        abs(float(state[k]) - float(restored[k])) < 0.002 for k in ["x", "y", "km"]
+    )
+    page.click("#backToGlobe")
+    page.click("#home")
+    page.wait_for_timeout(100)
+    page.click("#compare")
+    assert page.locator("#passGrid button").count() == 9
+    page.click("#passGrid [value=arc]")
+    seen = set()
+    for i in range(9):
+        if i:
+            page.click("#nextPass")
+        seen.add(settled()["compare"])
+    assert len(seen) == 9
+    print(
+        "All nine globe comparisons, mobile controls, seed isolation, synchronized pan and URL restoration passed."
     )
 
 

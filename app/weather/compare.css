@@ -1,0 +1,421 @@
+#compare {
+  color: #cfebff;
+}
+#compare.matched,
+#pairDetail[aria-pressed='true'] {
+  color: #a7f3d5;
+}
+#compare.matched {
+  border-color: #74eac872;
+}
+#compare svg {
+  width: 17px;
+  height: 17px;
+}
+#browsePasses {
+  width: 100%;
+  color: var(--sky);
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  padding: 0 6px;
+  justify-content: space-between;
+}
+#browsePasses span {
+  font-size: 11px;
+}
+#passes {
+  width: min(802px, 94vw);
+  padding: 24px;
+}
+#passSummary {
+  margin: 0 0 18px;
+}
+#passGrid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-bottom: 15px;
+}
+#passGrid button {
+  display: block;
+  overflow: hidden;
+  border-radius: 12px;
+  position: relative;
+  color: white;
+  height: clamp(108px, 20vh, 182px);
+  text-align: left;
+  padding: 0;
+  border: 1px solid #aacee945;
+}
+#passGrid button[aria-current='true'] {
+  outline: 2px solid #a7f3d5;
+  outline-offset: 2px;
+}
+#passGrid button img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  inset: 0;
+  transition: transform 0.3s;
+}
+#passGrid button::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(transparent 27%, #020c17e8);
+}
+#passGrid button:hover img {
+  transform: scale(1.06);
+}
+#passGrid :is(b, small) {
+  position: absolute;
+  z-index: 1;
+  left: 13px;
+}
+#passGrid b {
+  font-size: 15px;
+  bottom: 28px;
+  font-weight: 545;
+}
+#passGrid small {
+  color: #c7d6e6;
+  bottom: 10px;
+  font-variant-numeric: tabular-nums;
+}
+#pair {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  grid-template-rows: 1fr auto 1fr;
+  align-items: center;
+  justify-items: center;
+  background: #070e17;
+  user-select: none;
+  -webkit-user-select: none;
+  --gap: 10px;
+  --pane: min(calc(50vw - 20px), calc(100dvh - 156px));
+}
+.pairTop,
+.pairBottom {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  width: min(100vw - 34px, 2 * var(--pane) + 10px + 80px);
+  gap: 10px;
+}
+.pairTop {
+  align-self: end;
+  padding-bottom: 14px;
+}
+.pairBottom {
+  align-self: start;
+  padding-top: 16px;
+}
+#backToGlobe {
+  justify-self: start;
+}
+#passPoint,
+.pairHint {
+  justify-self: end;
+  color: var(--soft);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.pairTitle,
+.pairTools,
+.stepper,
+.switches {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.pairTitle {
+  gap: 6px;
+}
+#pickPass {
+  font-size: clamp(16px, 1.6vw, 23px);
+  font-weight: 550;
+  letter-spacing: -0.03em;
+}
+#previousPass,
+#nextPass {
+  padding: 0 10px;
+  color: var(--soft);
+}
+#panes {
+  display: flex;
+  gap: var(--gap);
+}
+.pane {
+  position: relative;
+  width: var(--pane);
+  height: var(--pane);
+  overflow: hidden;
+  background: #101b29;
+  border-radius: 12px;
+  touch-action: none;
+  cursor: grab;
+}
+.pane:active {
+  cursor: grabbing;
+}
+.pane #atlas,
+#observation {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.paneTag,
+.ruler {
+  position: absolute;
+  pointer-events: none;
+  z-index: 1;
+  color: white;
+}
+.paneTag {
+  top: 16px;
+  left: 16px;
+  background: #060f1cdb;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  font-size: 13px;
+}
+.paneTag b {
+  font-weight: 550;
+}
+.paneTag span {
+  color: #c9d9ec;
+  font-size: 12px;
+  padding-left: 9px;
+  border-left: 1px solid #fff3;
+}
+#modelLabel {
+  color: #adf8d7;
+}
+.paneTag i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #adf8d7;
+}
+.ruler {
+  font-size: 12px;
+  text-align: center;
+  right: 20px;
+  bottom: 19px;
+  border-bottom: 2px solid;
+  filter: drop-shadow(0 1px 3px black);
+  padding-bottom: 4px;
+}
+#imageStatus {
+  position: absolute;
+  top: 50%;
+  width: 100%;
+  text-align: center;
+  color: var(--soft);
+  font-size: 14px;
+}
+.tracking .pane::after {
+  content: '';
+  position: absolute;
+  top: var(--v);
+  left: var(--u);
+  transform: translate(-50%, -50%);
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid white;
+  box-shadow:
+    0 0 0 1px #0008,
+    inset 0 0 0 1px #0008;
+  pointer-events: none;
+}
+.pairTools {
+  gap: 12px;
+}
+.pairTools button {
+  padding-inline: 11px;
+  min-height: 38px;
+}
+#pairSeed {
+  padding-inline: 10px 14px;
+}
+#fullPass {
+  min-width: 75px;
+  font-variant-numeric: tabular-nums;
+}
+#closer,
+#wider {
+  font-size: 20px;
+  font-weight: 400;
+  min-width: 38px;
+}
+.pairInfo {
+  grid-area: 1/1;
+  display: grid;
+  gap: 2px;
+  color: #d7e3ef;
+  font-size: 12px;
+}
+#passGap {
+  color: #96adc2;
+}
+.pairTools {
+  grid-area: 1/2;
+}
+@media (max-width: 1090px) {
+  #labLink {
+    display: none;
+  }
+  .pairHint {
+    display: none;
+  }
+  .pairBottom {
+    grid-template-columns: 1fr auto;
+  }
+}
+@media (min-width: 761px) and (max-width: 840px), (min-width: 535px) and (max-height: 550px) {
+  #layers {
+    position: static;
+    transform: none;
+  }
+}
+@media (max-height: 550px) and (max-width: 640px) {
+  #layers button {
+    padding-inline: 8px;
+    font-size: 11px;
+  }
+  #compare svg {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  #pair {
+    --pane: min(100vw - 22px, 50dvh - 95px);
+    --gap: 6px;
+  }
+  #panes {
+    flex-direction: column;
+  }
+  .pairTop,
+  .pairBottom {
+    width: calc(100vw - 24px);
+    gap: 6px;
+    padding-block: 9px;
+    grid-template-columns: 1fr auto;
+  }
+  .pairBottom {
+    grid-template-columns: 1fr;
+  }
+  #passPoint {
+    display: none;
+  }
+  .pairTitle {
+    gap: 0;
+  }
+  #pickPass {
+    font-size: 15px;
+    padding: 0 6px;
+    gap: 4px;
+  }
+  #backToGlobe {
+    padding: 0 10px;
+    font-size: 12px;
+    gap: 4px;
+  }
+  #previousPass,
+  #nextPass {
+    padding: 0 4px;
+  }
+  .pairInfo {
+    grid-area: 2/1;
+    text-align: center;
+    font-size: 11px;
+    gap: 0;
+  }
+  .pairTools {
+    grid-area: 1/1;
+  }
+  .paneTag {
+    top: 8px;
+    left: 8px;
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+  .paneTag span,
+  .ruler {
+    font-size: 10px;
+  }
+  .ruler {
+    right: 10px;
+    bottom: 9px;
+  }
+  #passes {
+    padding: 16px;
+  }
+  #passes h2 {
+    font-size: 19px;
+  }
+  #passGrid {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+  }
+  #passGrid button {
+    height: 118px;
+  }
+  #passGrid b {
+    font-size: 13px;
+    bottom: 24px;
+  }
+  #passGrid :is(b, small) {
+    left: 8px;
+  }
+  #passGrid small {
+    font-size: 10px;
+    bottom: 8px;
+  }
+  #compare {
+    font-size: 12px;
+    padding-inline: 10px;
+  }
+}
+@media (max-height: 550px) and (orientation: landscape) {
+  #pair {
+    --pane: min(50vw - 15px, 100dvh - 110px);
+  }
+  .pairTop,
+  .pairBottom {
+    padding-block: 5px;
+  }
+  #panes {
+    flex-direction: row;
+  }
+  .pairBottom {
+    grid-template-columns: 1fr auto;
+  }
+  .pairInfo {
+    grid-area: 1/1;
+    text-align: left;
+  }
+  .pairTools {
+    grid-area: 1/2;
+  }
+}
+@media (max-width: 370px) {
+  #compare svg {
+    display: none;
+  }
+  #compare {
+    padding-inline: 6px;
+    font-size: 11px;
+  }
+  #pickPass {
+    font-size: 13px;
+  }
+}

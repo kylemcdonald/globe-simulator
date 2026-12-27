@@ -9,6 +9,7 @@
     <link rel="icon" href="../mark.svg" />
     <link rel="preload" href="../assets/inter.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="weather.css" />
+    <link rel="stylesheet" href="compare.css" />
     <script type="module" src="main.js"></script>
   </head>
   <body>
@@ -37,8 +38,15 @@
             <button value="2" title="Thermal infrared with colder features in white">Infrared</button>
           </div>
           <nav>
+            <button id="compare" class="glass" aria-haspopup="dialog">
+              <svg viewBox="0 0 20 20">
+                <rect x="1.8" y="3" width="16.4" height="14" rx="2" />
+                <path d="M10 3v14M5 8h1m8 4h1" />
+              </svg>
+              <span>Sentinel-2C</span>
+            </button>
             <a id="labLink" href="../cloud-lab/" class="glass"
-              ><span>Cloud lab</span><svg viewBox="0 0 20 20"><path d="M5 15 15 5M6 5h9v9" /></svg
+              >Cloud lab<svg viewBox="0 0 20 20"><path d="M5 15 15 5M6 5h9v9" /></svg
             ></a>
             <button
               id="about"
@@ -108,12 +116,78 @@
           <circle cx="10" cy="10" r="3" />
         </svg>
       </button>
+      <section id="pair" aria-label="Sentinel comparison" hidden>
+        <div class="pairTop">
+          <button id="backToGlobe" class="glass">
+            <svg viewBox="0 0 20 20"><path d="m11 4-6 6 6 6M5 10h12" /></svg>Globe
+          </button>
+          <div class="pairTitle">
+            <button id="previousPass" aria-label="Previous location">
+              <svg viewBox="0 0 20 20"><path d="m13 4-6 6 6 6" /></svg>
+            </button>
+            <button id="pickPass" aria-haspopup="dialog">
+              <span></span><svg viewBox="0 0 20 20"><path d="m5 8 5 5 5-5" /></svg>
+            </button>
+            <button id="nextPass" aria-label="Next location">
+              <svg viewBox="0 0 20 20"><path d="m7 4 6 6-6 6" /></svg>
+            </button>
+          </div>
+          <div id="passPoint"></div>
+        </div>
+        <div id="panes">
+          <div class="pane" id="modelPane">
+            <div class="paneTag"><i></i><b id="modelLabel">Simulation</b><span>GOES-18</span></div>
+            <div class="ruler"></div>
+          </div>
+          <div class="pane" id="observedPane">
+            <canvas id="observation" aria-label="Observed Sentinel-2C RGB at 10 m sampling"></canvas>
+            <div class="paneTag"><b>Sentinel-2C</b><span>10 m RGB</span></div>
+            <div class="ruler"></div>
+            <div id="imageStatus" role="status"></div>
+          </div>
+        </div>
+        <div class="pairBottom">
+          <div class="pairTools">
+            <div class="glass stepper">
+              <button id="wider" aria-label="Zoom both images out">−</button>
+              <button id="fullPass" title="Show the entire 48 km square"></button>
+              <button id="closer" aria-label="Zoom both images in">+</button>
+            </div>
+            <div class="glass switches">
+              <button id="pairDetail" aria-pressed="true">Detail</button>
+              <button
+                id="pairSeed"
+                title="Regenerate fine structure"
+                aria-label="Regenerate fine structure"
+              >
+                <svg viewBox="0 0 20 20">
+                  <path
+                    d="M2 5h2c4 0 6 10 11 10h3m-3-3 3 3-3 3M2 15h2c1.7 0 2.7-1 4-3m4-5c1-1.5 2.4-2 3.5-2h2.5m-3-3 3 3-3 3"
+                  />
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div class="pairInfo"><span id="passTime"></span><span id="passGap"></span></div>
+          <span class="pairHint">Scroll to zoom · Drag either image to pan</span>
+        </div>
+      </section>
+      <dialog id="passes" aria-label="Sentinel-2C locations">
+        <div class="top">
+          <h2>Compare with Sentinel-2C</h2>
+          <button aria-label="Close" class="close">×</button>
+        </div>
+        <p id="passSummary">Loading available locations…</p>
+        <div id="passGrid"></div>
+        <small>South Pacific · 10 March 2025 · Each square spans 48 km</small>
+      </dialog>
       <dialog id="fly">
         <div class="top">
           <h2>Fly to</h2>
           <button aria-label="Close" class="close">×</button>
         </div>
         <div id="destinations"></div>
+        <button id="browsePasses">Sentinel-2C comparisons <span>9 locations</span></button>
         <form id="coords">
           <label
             >Latitude<input
@@ -153,8 +227,12 @@
         <p>
           Zoom in to reveal the simulation. A model trained on Sentinel-2C predicts brightness and
           texture from GOES. The shader fills in individual cloud edges and gaps. These features are
-          synthetic below the resolution of the satellite. The scene is separate from the time-aligned
-          comparisons in <a href="../cloud-lab/">Cloud lab</a>.
+          synthetic below the resolution of the satellite. Choose <b>Sentinel-2C</b> to compare this
+          globe with nine 48 km squares over the South Pacific. Sentinel captured each within five
+          minutes of the estimated local GOES scan. When you zoom into a saved location, the button opens
+          that location directly. Zoom or pan either side. Differences include time and viewing angle.
+          The separate <a href="../cloud-lab/">Cloud lab</a> offers 48 regional comparisons with motion
+          and parallax correction.
         </p>
         <p>
           Beyond the GOES limb,

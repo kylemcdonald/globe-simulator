@@ -1,3 +1,4 @@
+import { comparisons } from './compare.js'
 import { basis, clamp, D, dot, engine, R } from './engine.js'
 
 const $ = (id) => document.getElementById(id)
@@ -40,6 +41,7 @@ let weather,
   zoom,
   saveTimer,
   spaceDown = false
+const pair = comparisons({ canvas, camera, fly, schedule, stop: input, leave: resize })
 const touches = new Map()
 const layers = $('layers').querySelectorAll('button')
 const detailPanel = document.querySelector('.detailActions')
@@ -48,14 +50,18 @@ const coord = (v, positive, negative) =>
 function updateURL() {
   const url = new URL(location.href)
   url.search = ''
-  for (const [k, v] of Object.entries({
-    lon: camera.lon.toFixed(6),
-    lat: camera.lat.toFixed(6),
-    km: camera.span.toFixed(3),
-    layer: camera.mode,
-    detail: camera.detail,
-    seed: camera.seed,
-  }))
+  for (const [k, v] of Object.entries(
+    pair.active
+      ? pair.params()
+      : {
+          lon: camera.lon.toFixed(6),
+          lat: camera.lat.toFixed(6),
+          km: camera.span.toFixed(3),
+          layer: camera.mode,
+          detail: camera.detail,
+          seed: camera.seed,
+        },
+  ))
     url.searchParams.set(k, v)
   history.replaceState(null, '', url)
 }
@@ -70,8 +76,12 @@ function input() {
   zoom = flight = null
   schedule()
 }
-function resize() {
-  const full = Number($('range').value) === 0 && weather
+function resize(event) {
+  if (pair.active) {
+    schedule()
+    return
+  }
+  const full = event && Number($('range').value) === 0 && weather
   const ratio = min(devicePixelRatio, 2600 / max(innerWidth, innerHeight))
   canvas.width = Math.round(innerWidth * ratio)
   canvas.height = Math.round(innerHeight * ratio)
@@ -132,16 +142,7 @@ function readout(status) {
   $('in').disabled = span <= minimum
   $('out').disabled = span >= globeSpan()
   $('dive').textContent = span <= 180 ? 'Return to orbit' : 'Dive into clouds'
-  // The targeted descent ends over the only reference with the same scan and position.
-  const matched = span < 60 && Math.abs(lat + 9.4) < 0.14 && Math.abs(lon + 151.6) < 0.14
-  const url = matched
-    ? '../cloud-lab/?scene=descent&view=compare&before=1&km=' + (span < 7 ? 4 : span < 19 ? 12 : 32)
-    : '../cloud-lab/'
-  const lab = $('labLink')
-  if (lab.getAttribute('href') !== url) {
-    lab.href = url
-    lab.firstElementChild.textContent = matched ? 'Compare Sentinel' : 'Cloud lab'
-  }
+  pair.locate()
   const km = span / innerHeight
   const ideal = (innerWidth > 600 ? 140 : 86) * km
   const magnitude = 10 ** Math.floor(Math.log10(ideal))
@@ -171,7 +172,9 @@ function draw(now) {
     camera.span = clamp(exp(altitude), minimum, globeSpan())
     if (t >= 1) {
       Object.assign(camera, to)
+      const arrived = flight.arrived
       flight = null
+      arrived?.()
     } else schedule()
   }
   if (zoom) {
@@ -182,14 +185,14 @@ function draw(now) {
     if (t === 1) zoom = null
     else schedule()
   }
-  const status = weather.draw({ ...camera, detail: spaceDown ? 0 : camera.detail })
-  readout(status)
+  if (pair.active) pair.draw(weather, spaceDown)
+  else readout(weather.draw({ ...camera, detail: spaceDown ? 0 : camera.detail }))
   if (!flight && !zoom && !touches.size) {
     clearTimeout(saveTimer)
     saveTimer = setTimeout(updateURL, 300)
   }
 }
-function fly(lon, lat, km, duration = 1850) {
+function fly(lon, lat, km, duration = 1850, arrived) {
   input()
   canvas.focus({ preventScroll: true })
   const target = {
@@ -199,8 +202,11 @@ function fly(lon, lat, km, duration = 1850) {
   }
   const distance = R * Math.acos(clamp(dot(basis(camera.lon, camera.lat)[2], basis(lon, lat)[2]), -1, 1))
   const peak = distance > 0.8 * max(camera.span, target.span) ? min(globeSpan(), distance * 1.5) : 0
-  if (calm.matches) Object.assign(camera, target)
-  else flight = { to: target, from: { ...camera }, start: performance.now(), time: duration, peak }
+  if (calm.matches) {
+    Object.assign(camera, target)
+    arrived?.()
+  } else
+    flight = { to: target, from: { ...camera }, start: performance.now(), time: duration, peak, arrived }
   schedule()
 }
 function home() {
@@ -379,6 +385,11 @@ window.onkeydown = (e) => {
   )
     return
   const key = e.key.toLowerCase()
+  if (pair.active && key !== ' ') {
+    if (key.startsWith('arrow')) e.preventDefault()
+    pair.key(key)
+    return
+  }
   if (key === 'h') toggle()
   if (key === '0' || key === 'home') home()
   if (key === '+' || key === '=') scale(0.57)
@@ -419,8 +430,10 @@ async function init() {
     $('message').textContent =
       n > 4 ? 'Preparing the cloud fields…' : 'Loading the Earth and satellite maps…'
   })
-  $('loading').hidden = true
   controls.hidden = false
+  if (params.has('compare'))
+    await pair.restore(params.get('compare'), read('km', 48), read('x', 0), read('y', 0))
+  $('loading').hidden = true
   schedule()
   setTimeout(() => $('hint').classList.add('faded'), 6500)
 }
