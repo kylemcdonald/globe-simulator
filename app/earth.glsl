@@ -52,7 +52,10 @@ vec2 shell(vec3 o,vec3 d,float h){
   return s<r?vec2(s,r):vec2(r,s);
 }
 vec3 rayleigh(float h){return vec3(.0058,.0135,.030)*exp(-h/8.);}
-float aerosol(float h){return haze*(.018*exp(-h/1.15)+.0011*exp(-h/3.5));}
+// A boundary layer, a dilute high-altitude tail and the sulfate layer.
+float aerosol(float h){
+  return haze*(.018*exp(-h/1.15)+.00095*exp(-h/3.0)+.000125*exp(-sq((h-15.5)/2.6)));
+}
 vec3 absorb(float h){return vec3(.00082,.00103,.00014)*max(0.,1.-abs(h-25.)/15.);}
 vec3 lookup(sampler2D map,float h,float mu){
   return texture(map,vec2(.5+.5*sign(mu)*sqrt(abs(mu)),sqrt(clamp(h/AIR,0.,1.)))).rgb;

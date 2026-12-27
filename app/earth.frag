@@ -215,7 +215,7 @@ struct Clouds{vec3 light;float trans,depth;vec3 back;};
 // Clouds too small for a pixel keep their mean cover.
 float veiled(float a,float size,float foot,float k){
   float far=smoothstep(.02,.16,foot);
-  return mix(k,min(k,-log(1.-min(a,.992))*2.5/max(.2,size)),far);
+  return mix(k,min(k,-log(1.-min(a,.992))/max(.2,size)),far);
 }
 Clouds march(vec3 ro,vec3 rd,float end){
   Clouds c=Clouds(vec3(0.),1.,0.,vec3(0.));
@@ -335,20 +335,27 @@ Clouds columns(vec3 ro,vec3 rd,float end){
   float x=start*pixel;
   float mu=abs(dot(rd,zenith(ro+rd*start)));
   // The vertical projection of a footprint grows at grazing angles.
-  float step_=max(.135,1.20*x)/max(.12,sqrt(max(0.,1.-mu*mu)));
-  step_=clamp(step_,.18/max(.06,mu),2.5/max(.06,mu));
+  float sideways=max(.12,sqrt(max(0.,1.-mu*mu)));
+  float step_=max(.195,1.15*x)/sideways;
+  step_=clamp(step_,.24/max(.06,mu),2.5/max(.06,mu));
   float ds=max(step_,length_/72.);
   float total=0.,thick=0.,alt=0.,mid=0.,crest=0.;
+  // High ice is smooth, and the broken decks near the ground need
+  // finer lateral samples. Integrate the actual length of every segment.
+  float a=start;
   for(int i=0;i<72;i++){
-    float a=start+ds*(float(i)+.8*(jitter-.5));
     if(a>=stop||c.trans<.015)break;
-    float dt=min(ds,stop-a),t=a+.5*dt;
+    float h0=altitude(ro+rd*a);
+    float dt=min(ds*(1.+1.7*smoothstep(2.,11.,h0)),stop-a);
+    float t=a+dt*(.22+.56*jitter);
+    a+=dt;
     vec3 p=ro+rd*t;
-    float h=altitude(p),span=max(.045,.5*dt*abs(dot(zenith(p),rd)));
+    float climb=dot(zenith(p),rd);
+    float h=h0+.5*dt*climb,span=max(.045,.5*dt*abs(climb));
     vec2 m=ground(p);
     float foot=t*pixel;
     vec4 f=sampleLevels(fieldMap,m,foot);f.xz+=MIDDLE;f.w-=MIDDLE;
-    if(h-span>max(f.x,f.z)||f.y<=0.)continue;
+    if(h-span>f.x&&(f.z+f.w<=0.||h-span>f.z))continue;
     vec4 v=sampleLevels(veilMap,m,foot);
     float low=chord(h,span,v.w,f.x),high=chord(h,span,-f.w,f.z);
     float cover=max(low,high);
@@ -363,8 +370,8 @@ Clouds columns(vec3 ro,vec3 rd,float end){
     // the intercepted chord so a tilted edge has continuous depth.
     float lo=lifted?-f.w:v.w,hi=lifted?f.z:f.x;
     float center=.5*(max(h-span,lo)+min(h+span,hi));
-    float along=clamp((center-h)/span,-1.,1.)*sign(dot(rd,zenith(p)));
-    total+=w;c.depth+=(t+.5*along*dt)*w;thick+=size*w;mid+=lifted?w:0.;
+    float along=(center-h)/span*sign(climb);
+    total+=w;c.depth+=(a-.5*dt*(1.-along))*w;thick+=size*w;mid+=lifted?w:0.;
     alt+=v.w*w;crest+=(lifted?f.z:f.x)*w;
     c.trans*=1.-opacity;
   }
@@ -376,7 +383,7 @@ Clouds columns(vec3 ro,vec3 rd,float end){
   float size=thick/total,roof=crest/total,vertical=dot(n,sun);
   base=alt/total;
   float h=clamp(altitude(p),base,roof);
-  float e=max(.16,foot*1.45);
+  float e=max(.145,foot*1.35);
   vec3 tangent=sun-n*vertical;
   vec2 offset=normalize(tangent.xz-m*(tangent.y/(2.*R))+vec2(1.e-6))*e*stretch(m);
   vec4 u=sampleLevels(fieldMap,m+offset,foot);
@@ -387,9 +394,19 @@ Clouds columns(vec3 ro,vec3 rd,float end){
   float face=max(0.,(vertical-slope*sqrt(max(0.,1.-vertical*vertical)))*inversesqrt(1.+slope*slope));
   float hollow=clamp(1.-(rel.x+rel.y)*.23,.55,1.12);
   float shade=sunlit(m+offset*.38,h+.28,foot);
+  // The same cellular relief as the near volume, filtered at the footprint.
+  float resolved=1.-smoothstep(.10,.62,foot);
+  if(resolved>0.){
+    vec3 q=(world*n)*(R+h);
+    vec4 billow=textureLod(noiseMap,q/7.9,log2(max(1.,foot*16.2)));
+    float rim=textureLod(noiseMap,q.zxy/3.1+.37,log2(max(1.,foot*41.))).x;
+    float relief=resolved*(1.4*(billow.x-.70)+.8*(rim-.68));
+    hollow*=max(.5,1.+relief);
+    shade=clamp(shade+relief,0.,1.);
+  }
   float cosine=dot(rd,sun);
   vec3 beam=solar(h,vertical);
-  float lit=(.02+.23*face+.09*hg(cosine,.55)+.22*hg(cosine,.72)*exp(-size*1.4))*shade+.023;
+  float lit=(.022+.225*face+.085*hg(cosine,.55)+.14*hg(cosine,.72)*exp(-size*1.4))*shade+.024;
   lit*=.33+.77*(1.-exp(-size*1.35));
   c.light=(lit*beam+skylight(h,vertical)*.43)*hollow*total;
   return c;
@@ -438,7 +455,7 @@ void crowd(inout Clouds c,vec3 ro,vec3 rd,float end){
   vec4 v=sampleLevels(veilMap,m,foot);
   if(v.y<=.003)return;
   float mu=dot(zenith(p),sun),across=max(.05,-dot(zenith(p),rd));
-  float a=1.-pow(1.-min(.97,v.y),1./max(.3,across));
+  float a=1.-pow(1.-min(.97,v.y),1./sqrt(max(.15,across)));
   float d=max(4.,foot*1.6);
   float relief=v.z-sampleLevels(veilMap,m+normalize(sun.xz+1.e-5)*d,foot).z;
   float shade=clamp(1.+relief*1.9,.45,1.35);
@@ -549,12 +566,12 @@ Material sampleTile(Material base,sampler2D source,vec2 coord,float width,float 
   vec4 s=textureLod(source,coord,log2(max(1.,width)));
   if(s.a<.001)return base;
   vec3 soil=pow(s.rgb,vec3(2.12));
-  soil=mix(soil,vec3(dot(soil,vec3(.31,.55,.14))),.24);
+  soil=mix(soil,vec3(dot(soil,vec3(.31,.55,.14))),.39);
   // The color of the water in the mosaic indicates bottom reflection
   // and suspended sediment. Chroma separates both from cloud and glare.
   float reef=smoothstep(.04,.27,s.g-s.r)*smoothstep(.15,.48,s.g);
   float silt=smoothstep(-.045,.18,s.g-s.b)*smoothstep(.08,.38,s.r);
-  vec3 sea=DEEP_WATER+vec3(.002,.024,.032)*reef+vec3(.055,.031,.009)*silt;
+  vec3 sea=DEEP_WATER+vec3(.002,.019,.025)*reef+vec3(.055,.040,.018)*silt;
   return combine(base,Material(soil*.54,sea,sat((1.-s.a)*1.0625)),weight);
 }
 Material mercator(Material base,sampler2D source,vec4 grid,vec2 uv,float foot,float density){
@@ -679,7 +696,7 @@ vec3 film(vec3 x){
   // Compress by the brightest channel to keep the hue of the glitter path,
   // then blend in a little per-channel response.
   // Broad, overlapping sensor bands integrate the spectrum before development.
-  x=mat3(.92,.052,.025, .05,.917,.041, .005,.081,.91)*max(x,vec3(0.));
+  x=mat3(.91,.05,.022, .052,.926,.034, .0,.080,.998)*max(x,vec3(0.));
   float peak=max(1.e-5,max(x.r,max(x.g,x.b)));
   #define SHOULDER(v) (v*(2.35*v+.05))/(v*(2.2*v+.62)+.13)
   vec3 hue=mix(x/peak,vec3(1.),smoothstep(10.,50.,peak))*min(1.,SHOULDER(peak));
@@ -748,11 +765,11 @@ void main(){
   }
   if(meter){frag=vec4(color,(lit?1.:-1.)*(1.+solarFlux));return;}
   // Scatter within the lens. It follows the visible part of the solar disk.
-  vec3 tint=mix(vec3(1.,.93,.86),vec3(1.,.97,.94),smoothstep(0.,20.,height));
+  vec3 tint=mix(vec3(1.,.93,.86),vec3(.92,.95,1.12),smoothstep(0.,20.,height));
   vec3 beam=sqrt(solarDisk)*SUNLIGHT*tint;
-  edge/=clamp(lens.y/.17,.24,1.);
+  edge/=clamp(lens.y/.16,.20,1.);
   // Scatter spreads in angle around the direct beam.
-  color+=beam*(4.2*exp(-sq(edge/.008))+.81*exp(-sq(edge/.034))+.070*exp(-edge/.066));
+  color+=beam*(4.2*exp(-sq(edge/.008))+.79*exp(-sq(edge/.034))+.055*exp(-edge/.065));
   color*=exp2(exposure);
   color=film(color);
   // Break up 8-bit contours in the smooth upper sky.

@@ -718,7 +718,7 @@ void main(){
     const high = lit[Math.floor(lit.length * 0.94)]
     const middle = Math.exp(lit.reduce((a, v) => a + Math.log(v), 0) / lit.length)
     // Keep bright clouds just below white, and a dim, even view from turning gray.
-    const want = Math.min(cap, limit, Math.log2(Math.min(0.92 / high, 0.214 / middle)))
+    const want = Math.min(cap, limit, Math.log2(Math.min(0.90 / high, 0.21 / middle)))
     // Dusk stays darker than noon, and deep night stays dark.
     return want < DAYLIGHT ? want : DAYLIGHT + 7 * (1 - Math.exp(-(want - DAYLIGHT) / 8.5))
   }

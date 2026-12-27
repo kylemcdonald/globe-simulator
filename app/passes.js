@@ -58,7 +58,7 @@ void main(){
     float t=end*sq(float(i)/160.),a=max(0.,altitude(o+d*.5*(t+last)));
     depth+=(rayleigh(a)+1.1*aerosol(a)+absorb(a))*(t-last);last=t;
   }
-  frag=vec4(exp(-depth*vec3(1.,.95,.72))*smoothstep(-.0047,.0047,mu-dip),1.);
+  frag=vec4(exp(-depth)*smoothstep(-.0047,.0047,mu-dip),1.);
 }`
 
 // Isotropic higher orders of scattering, tabulated by altitude and solar height.
@@ -75,7 +75,7 @@ void main(){
     float end=hit?sea.x:shell(o,d,AIR).y,last=0.;vec3 tr=vec3(1.);
     for(int j=1;j<=20;j++){
       float t=end*sq(float(j)/20.),dt=t-last;vec3 p=o+d*(t-.5*dt);last=t;
-      float a=max(0.,altitude(p));vec3 k=rayleigh(a)+aerosol(a),e=k+absorb(a);
+      float a=max(0.,altitude(p));vec3 k=rayleigh(a)+aerosol(a),e=k+.1*aerosol(a)+absorb(a);
       vec3 step_=exp(-e*dt),part=tr*k*(1.-step_)/e;
       light+=part*solar(a,dot(zenith(p),s))/(4.*PI);gain+=part;tr*=step_;
     }
@@ -221,19 +221,24 @@ void main(){
   // Clouds gather in groups of tens of kilometers and leave clear lanes. Each layer has its own.
   vec3 broad=noiseAt(n+.41,420.,foot),meso=noiseAt(n+.13,64.,foot);
   float cells=noiseAt(n,150.,foot).y;
-  float uneven=(meso.z-.5)*1.1+(broad.z-.5)*.8+(cells-.71)*.5*(1.-low.a);
-  low.r=sat(low.r+uneven*low.r*(1.-low.r)*3.4);
+  float uneven=(meso.z-.5)*.96+(broad.z-.5)*1.52+(cells-.71)*.70*(1.-low.a);
+  // Shallow, unorganized cumulus occupy only the saturated cores.
+  float depth=max(.2,low.g-base);
+  low.r*=mix(.62,1.,max(low.a,smoothstep(.55,1.9,depth)));
+  low.r=sat(low.r+uneven*low.r*(1.-low.r)*3.6);
   float other=(noiseAt(n+.57,83.,foot).z-.5)*1.4+(noiseAt(n+.92,370.,foot).z-.5)*1.3;
+  high.r*=mix(.65,1.,smoothstep(.14,.62,high.b));
   high.r=sat(high.r+other*high.r*(1.-high.r)*3.6);
   high.g*=1.+(broad.z-.5)*.35;
   low.b=sat(low.b*(1.+(broad.x-.703)*1.6));
-  float depth=max(.2,low.g-base);
   low.g=base+depth*clamp(1.+(meso.x-.703)*1.9+(broad.z-.5)*.8,.5,1.6);
   // Rising towers. Small ones grow from the larger cumulus of any humid day. Tall ones need
   // the energy of deep convection, and end in a crown of ice below the tropopause.
   float chance=max(vigor,.22*(1.-low.a)*smoothstep(.08,.35,low.r));
   if(chance>.004){
     vec3 wind=windAt(n,true);
+    // Entrainment at the plume edge bends the rising core.
+    vec3 eddy=(noiseAt(n,23.,foot)-MEAN)+.45*(noiseAt(n+.37,8.,foot)-MEAN);
     for(int kind=0;kind<2;kind++){
       float size=kind==0?17.:6.4,fade=kind==0?1.-smoothstep(5.,14.,foot):1.-smoothstep(1.6,5.,foot);
       if(fade<=0.)continue;
@@ -255,9 +260,6 @@ void main(){
           rise=min(room,mix((k.low.r-k.low.g)*(1.3+1.5*r.y),1.6+4.*r.y*r.y,smoothstep(.02,.35,k.cover.a)));
           radius=(.55+1.1*r.z)*(.55+rise/7.);
         }
-        // Entrainment at the plume edge bends the rising core and
-        // breaks the circular symmetry of an isolated updraft.
-        vec3 eddy=(noiseAt(n,23.,foot)-MEAN)+.45*(noiseAt(n+.37,8.,foot)-MEAN);
         float u=length(d/radius+eddy*.94);
         body=max(body,1.-smoothstep(.8,1.45,u));
         top=max(top,rise*pow(max(0.,1.-u*u*.45),.78)*clamp(1.+eddy.y*.75,.7,1.15));
