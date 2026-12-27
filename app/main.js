@@ -459,6 +459,11 @@ $('close').onclick = () => editor(false)
 $('info').onclick = () => {
   editor(false)
   setPlaying(false)
+  if ($('weather-link').hidden) {
+    fetch('weather/maps/info.json', { method: 'HEAD' })
+      .then((response) => { if (response.ok) $('weather-link').hidden = false })
+      .catch(() => {})
+  }
   $('about').showModal()
 }
 $('dismiss').onclick = () => $('about').close()

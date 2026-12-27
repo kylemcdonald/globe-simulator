@@ -1,0 +1,402 @@
+"""Build a globally navigable weather snapshot for the 10 March Descent pass."""
+
+import argparse
+import gzip
+import json
+import os
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import cv2
+import h5py
+import numpy as np
+import requests
+import torch
+from download import BANDS, PRODUCTS, ROOT
+from fields import blur, fill
+from learn import features, load_model
+from pyproj import Transformer
+
+OUT = Path("data/globe")
+RAW = OUT / "raw"
+PUBLIC = OUT / "public"
+LINK = Path("app/weather/maps")
+GRID = "https://www.ncei.noaa.gov/data/geostationary-ir-channel-brightness-temperature-gridsat-b1/access/2025/GRIDSAT-B1.2025.03.10.21.v02r01.nc"
+SIDE = 21696
+TILE = 678
+BORDER = 4
+# NOAA solar-position approximation at 20:25 UTC.
+GAMMA = 2 * np.pi / 365 * (68 + (20 + 25 / 60 - 12) / 24)
+DECL = (
+    0.006918
+    - 0.399912 * np.cos(GAMMA)
+    + 0.070257 * np.sin(GAMMA)
+    - 0.006758 * np.cos(2 * GAMMA)
+    + 0.000907 * np.sin(2 * GAMMA)
+    - 0.002697 * np.cos(3 * GAMMA)
+    + 0.00148 * np.sin(3 * GAMMA)
+)
+EQUATION = 229.18 * (
+    0.000075
+    + 0.001868 * np.cos(GAMMA)
+    - 0.032077 * np.sin(GAMMA)
+    - 0.014615 * np.cos(2 * GAMMA)
+    - 0.040849 * np.sin(2 * GAMMA)
+)
+NOON = np.radians(-(505 + EQUATION) / 4)
+
+
+def get(item):
+    key, url = item
+    path = RAW / (key + ".nc")
+    if path.exists():
+        return
+    for attempt in range(4):
+        try:
+            with requests.get(url, stream=True, timeout=90) as response:
+                response.raise_for_status()
+                with path.with_suffix(".part").open("wb") as out:
+                    for block in response.iter_content(2**20):
+                        out.write(block)
+            with h5py.File(path.with_suffix(".part")) as h:
+                assert ("irwin_cdr" if key == "grid" else "DQF") in h
+            path.with_suffix(".part").replace(path)
+            return
+        except (OSError, requests.RequestException):
+            if attempt == 3:
+                raise
+            time.sleep(2**attempt)
+
+
+def download():
+    files = {"grid": GRID}
+    for key in [*[f"B{x:02}" for x in BANDS], "neighbor", *PRODUCTS.values()]:
+        with np.load(ROOT / "descent" / (key + ".npz")) as d:
+            files[key] = str(d["url"])
+    RAW.mkdir(exist_ok=True, parents=True)
+    (OUT / "urls.json").write_text(json.dumps(files, indent=2))
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(get, files.items()))
+
+
+def smooth(a, b, x):
+    f = np.clip((x - a) / (b - a), 0, 1)
+    return f * f * (3 - 2 * f)
+
+
+def pack(*layers):
+    return np.rint(255 * np.clip(np.stack(layers, -1), 0, 1)).astype("uint8")
+
+
+def write(name, data):
+    # Horizontal differences compress the slowly varying channels independently.
+    out = PUBLIC / (name + ".bin.gz")
+    delta = data.copy()
+    delta[:, 1:] -= data[:, :-1]
+    out.with_suffix(".part").write_bytes(
+        gzip.compress(delta.tobytes(), compresslevel=3, mtime=0)
+    )
+    out.with_suffix(".part").replace(out)
+
+
+def weather():
+    path = Path("data/gfs/2025031018-002.npz")
+    if not path.exists():
+        sys.path.append(str(Path(__file__).resolve().parents[1]))
+        from analysis import fetch
+
+        fetch("20250310", "18", 2)
+    with np.load(path) as d:
+        return {k: d[k].astype("f") for k in ["skin", "low", "middle", "high", "land"]}
+
+
+def background(gfs):
+    # GridSat starts at 70 S and 180 W. GFS rows run north to south.
+    h, w = 2048, 4096
+
+    def up(x):
+        return cv2.resize(x, (w, h), interpolation=cv2.INTER_LINEAR)
+
+    low, mid, high = [
+        np.clip(up(gfs[k]) / 100, 0, 1) for k in ["low", "middle", "high"]
+    ]
+    model = 1 - (1 - low * 0.48) * (1 - mid * 0.64) * (1 - high * 0.56)
+    with h5py.File(RAW / "grid.nc") as f:
+        temp = f["irwin_cdr"][0].astype("f") * 0.01 + 200
+    lat = 90 - (np.arange(h, dtype="f") + 0.5) * 180 / h
+    x, y = np.meshgrid(
+        (np.arange(w, dtype="f") + 0.5) * 360 / w / 0.07, (lat + 70) / 0.07
+    )
+    ok = temp > 150
+    ir = cv2.remap(
+        fill(np.where(ok, temp, np.nan), 285),
+        x,
+        y,
+        cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_WRAP,
+    )
+    mask = cv2.remap(ok.astype("f"), x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
+    weight = smooth(0, 1, blur(mask, 2)) * smooth(69.8, 66, abs(lat[:, None]))
+    deficit = up(gfs["skin"]) - ir
+    cold = np.clip((deficit - 3) / 64, 0, 1)
+    geo = np.clip(0.84 * cold**0.58 + 0.28 * model, 0, 1)
+    alpha = model + (geo - model) * weight
+    freeze = high * (1 - weight) + weight * smooth(268, 231, ir)
+    write(
+        "world",
+        pack(
+            alpha,
+            freeze,
+            np.clip((304 - ir) / 105, 0, 1) * weight + model * (1 - weight),
+            weight,
+        ),
+    )
+
+
+def scan(name):
+    with h5py.File(RAW / (name + ".nc")) as f:
+        var = f["CMI" if name.startswith("B") or name == "neighbor" else name]
+        a = var[:]
+        data = a.astype("f") * var.attrs.get("scale_factor", 1) + var.attrs.get(
+            "add_offset", 0
+        )
+        data[a == var.attrs["_FillValue"]] = np.nan
+        quality = f["DQF"][:]
+        # In sunlit storm cores B02 can exceed unity. The instrument flags
+        # these as out of range (2), even when the reflectance is stored.
+        # Preserve the bright signal instead of punching holes in the cloud.
+        if name in {"B02", "neighbor"}:
+            data[(quality > 1) & ~((quality == 2) & (data > 0.80))] = np.nan
+        elif name.startswith("B"):
+            data[quality > 1] = np.nan
+        if name in ["HT", "TEMP"]:
+            data[(quality > 1) & (quality != 4)] = np.nan
+        if name in ["COD", "CPS"]:
+            data[np.isin(quality, [6, 8, 12])] = np.nan
+        return data.astype("f", copy=False)
+
+
+def geometry(gfs):
+    axis = (np.arange(2712, dtype="f") - 1355.5) * (0.000112 * 35786023)
+    project = Transformer.from_crs(
+        "+proj=geos +lon_0=-137 +h=35786023 +ellps=GRS80 +sweep=x", 4326, always_xy=True
+    )
+    lon, lat = project.transform(*np.meshgrid(axis, -axis))
+    valid = np.isfinite(lon)
+    lon = np.where(valid, lon, 0).astype("f")
+    lat = np.where(valid, lat, 0).astype("f")
+
+    def sample(a):
+        return cv2.remap(
+            a,
+            (lon + 180) * 8 - 0.5,
+            (90 - lat) * 8 - 0.5,
+            cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_WRAP,
+        )
+
+    skin = sample(gfs["skin"])
+    land = sample(gfs["land"])
+    phi = np.radians(lat)
+    mu = np.where(
+        valid,
+        np.sin(phi) * np.sin(DECL)
+        + np.cos(phi) * np.cos(DECL) * np.cos(np.radians(lon) - NOON),
+        0,
+    )
+    return mu.astype("f"), skin, land
+
+
+def fields(gfs):
+    # A common 500 m fixed grid, keeping native arrays at their own resolution.
+    maps = {}
+    for k in [*[f"B{x:02}" for x in BANDS], *PRODUCTS.values(), "neighbor"]:
+        a = scan(k)
+        if k == "HT":
+            maps["quality"] = np.isfinite(a).astype("f")
+            a = fill(a, 1200) / 1000
+        if k == "TEMP":
+            a = fill(a, 280)
+        np.nan_to_num(a, copy=False, nan=0)
+        maps[k] = a
+        print("read", k, a.shape, flush=True)
+    mu, skin, land = geometry(gfs)
+    maps["sun"] = mu
+
+    def half(x):
+        return cv2.resize(x, (2712, 2712), interpolation=cv2.INTER_AREA)
+
+    mask = half(np.clip(maps["ACM"] / 3, 0, 1))
+    kelvin = half(maps["B13"])
+    ice = half(np.clip((maps["Phase"] - 1.5) / 2.5, 0, 1))
+    topo = half(np.clip(maps["HT"] / 18, 0, 1))
+    cold = np.clip((skin - kelvin - 2) / 65, 0, 1)
+    thermal = np.clip((304 - kelvin) / 105, 0, 1)
+    night = mask * (0.26 + 0.67 * cold**0.64)
+    write("thermal", pack(thermal, mask, topo, ice))
+    maps["night"] = night
+    maps["land"] = land
+    return maps
+
+
+def block(maps, net, col, row, device):
+    # Evaluate at the predictor's 250 m spacing and reduce back to native red.
+    pad = 49
+    n = TILE + 2 * pad
+    u, v = np.meshgrid(
+        np.arange(n, dtype="f") + col * TILE - pad,
+        np.arange(n, dtype="f") + row * TILE - pad,
+    )
+
+    def get(k):
+        a = maps[k]
+        scale = SIDE // a.shape[0]
+        return cv2.remap(
+            a,
+            (u + 0.5) / scale - 0.5,
+            (v + 0.5) / scale - 0.5,
+            cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_REPLICATE,
+        )
+
+    def up(a):
+        return cv2.resize(a, (2 * n, 2 * n), interpolation=cv2.INTER_LINEAR)
+
+    def down(a):
+        return cv2.resize(a, (n, n), interpolation=cv2.INTER_AREA)
+
+    sun = get("sun")
+    vis = get("B02")
+    normal = np.maximum(0.19, sun)
+    red = np.sqrt(np.maximum(0, vis / normal))
+    night = get("night")
+    blend = smooth(0.12, 0.36, sun)
+    mean = red
+    std = np.zeros_like(red) + 0.025
+    skew = np.zeros_like(red) + 0.5
+    if blend.max() > 0 and vis.max() > 0.001:
+        neighbor = get("neighbor")
+
+        def luma(a):
+            return np.uint8(np.minimum(255, 255 * np.sqrt(np.maximum(a, 0))))
+
+        flow = cv2.calcOpticalFlowFarneback(
+            luma(vis), luma(neighbor), None, 0.5, 4, 19, 5, 7, 1.5, 0
+        )
+        flow = blur(flow, 2.0)
+        coords = np.arange(n, dtype="f")
+        future = cv2.remap(
+            neighbor,
+            coords[None, :] + flow[..., 0],
+            coords[:, None] + flow[..., 1],
+            cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_REPLICATE,
+        )
+        d = {
+            key: up(get(key))
+            for key in maps
+            if key not in ["neighbor", "sun", "night", "land", "B02"]
+        }
+        d.update(
+            B02=up(vis),
+            raw=up(vis),
+            mu=up(normal),
+            change=up(np.abs(vis - future)),
+            motion=up(flow),
+        )
+        inputs = features(d)
+        with torch.inference_mode():
+            tensor = torch.from_numpy(inputs[None]).to(
+                device, memory_format=torch.channels_last
+            )
+            pred = net(tensor)[0].cpu().numpy()
+        mean = down(pred[0])
+        mean += 0.26 * (mean - blur(mean, 1.15))
+        std = down(pred[1])
+        skew = down(pred[3]) * 0.25 + 0.5
+    land = get("land")
+    # The network was fitted over water. Over land rely on the ABI cloud mask.
+    gate = np.clip(land + 0.52 * (1 - smooth(0.15, 0.6, sun)), 0, 1)
+    mask = blur(np.clip(get("ACM") / 3, 0, 1), 1.2)
+    mean = (1 - gate) * mean + gate * (
+        0.13 + np.maximum(red - 0.22, 0) * (0.14 + 0.95 * mask)
+    )
+    mean = np.clip(mean, red - 0.21, red + 0.17)
+    mean = blend * mean + (1 - blend) * (0.13 + night * 0.87)
+    std = std * blend + 0.038 * (1 - blend)
+    result = pack(red, mean, np.minimum(std, 0.2) * 5, skew)
+    return result[pad:-pad, pad:-pad]
+
+
+def build(gfs):
+    net = load_model()
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    net.to(device, memory_format=torch.channels_last)
+    torch.backends.cudnn.allow_tf32 = True
+    maps = fields(gfs)
+    dest = np.lib.format.open_memmap(
+        OUT / "native.npy", mode="w+", shape=(SIDE, SIDE, 4), dtype="uint8"
+    )
+    start = time.monotonic()
+    for j in range(32):
+        for i in range(32):
+            if (
+                np.hypot(max(abs(j - 15.5) - 0.5, 0), max(abs(i - 15.5) - 0.5, 0))
+                > 16.1
+            ):
+                continue
+            dest[j * TILE : (j + 1) * TILE, i * TILE : (i + 1) * TILE] = block(
+                maps, net, i, j, device
+            )
+        print(j + 1, "of 32", round(time.monotonic() - start, 2), flush=True)
+    dest.flush()
+
+
+def pyramid():
+    src = np.load(OUT / "native.npy", mmap_mode="r")
+    write("disk", cv2.resize(src, (2712, 2712), interpolation=cv2.INTER_AREA))
+    for count in [8, 32]:
+        img = (
+            src
+            if count == 32
+            else cv2.resize(src, (TILE * count,) * 2, interpolation=cv2.INTER_AREA)
+        )
+
+        def one(ij, img=img, count=count):
+            i, j = ij
+            a, b = i * TILE, j * TILE
+            span = np.arange(-BORDER, TILE + BORDER)
+            r = (span + b).clip(0, len(img) - 1)
+            c = (span + a).clip(0, len(img) - 1)
+            write(f"{count}-{i}-{j}", img[r[:, None], c[None, :]])
+
+        with ThreadPoolExecutor(5) as pool:
+            list(pool.map(one, [(x, y) for x in range(count) for y in range(count)]))
+    settings = {
+        "sun": [float(NOON), float(DECL)],
+        "native": SIDE,
+        "tile": TILE,
+        "gutter": BORDER,
+        "levels": [8, 32],
+        "time": "2025-03-10T20:20:00Z",
+    }
+    (PUBLIC / "info.json").write_text(json.dumps(settings, indent=2))
+    if not LINK.is_symlink():
+        LINK.symlink_to(os.path.relpath(PUBLIC, LINK.parent), target_is_directory=True)
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--pyramid-only", action="store_true")
+    args = p.parse_args()
+    cv2.setNumThreads(3)
+    torch.set_num_threads(4)
+    PUBLIC.mkdir(exist_ok=True, parents=True)
+    if not args.pyramid_only:
+        download()
+        gfs = weather()
+        background(gfs)
+        build(gfs)
+    pyramid()

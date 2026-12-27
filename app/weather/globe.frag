@@ -1,0 +1,206 @@
+#version 300 es
+precision highp float;
+precision highp sampler2D;
+precision highp sampler2DArray;
+precision highp sampler3D;
+
+out vec4 color;
+uniform sampler2D earth,water,relief;
+uniform sampler2D disk,thermal,world;
+uniform sampler2DArray tiles;
+uniform sampler3D grain;
+uniform mat3 axes;
+uniform vec3 sun;
+uniform vec2 size;
+uniform float pixel, generation;
+uniform vec3 slots[32];
+uniform int mode;
+uniform vec2 shift;
+const float PI=3.14159265359;
+const float R=6371.;
+#include <detail>
+
+float sat(float x){return clamp(x,0.,1.);}
+float ramp(float a,float b,float x){return smoothstep(a,b,x);}
+float noise(vec3 p){return (textureLod(grain,p/64.,0.).r-.5)*6.36;}
+
+// Forward ABI fixed-grid projection of geodetic longitude and latitude.
+// The East axis follows the instrument's positive x scan angle.
+vec3 goes(vec3 n) {
+    const vec3 origin=vec3(-.7313537016,-.6819983601,0.);
+    float g=dot(n,origin),e=dot(n,vec3(-origin.y,origin.x,0.));
+    float a=inversesqrt(1.-.00669438*n.z*n.z);
+    float x=6.61073288-g*a,y=e*a,z=.99330562*n.z*a;
+    vec2 scan=vec2(atan(y,length(vec2(x,z))),-atan(z,x));
+    return vec3(.5+scan/.303744,ramp(.20,.37,g));
+}
+
+// When a neighboring tile is still arriving, feather down to the same
+// parent level along their common edge. The gutter holds real neighbor pixels.
+float ready(ivec2 cell,int start) {
+    int id=start+4*(cell.y&3)+(cell.x&3);
+    vec3 meta=slots[id];
+    return all(equal(ivec2(meta.xy),cell))?meta.z:0.;
+}
+vec4 finer(vec2 uv,vec4 old,int count,int start,float weight) {
+    vec2 p=uv*float(count);
+    ivec2 cell=ivec2(floor(p));
+    int id=start+4*(cell.y&3)+(cell.x&3);
+    vec3 meta=slots[id];
+    if(meta.z<=0. || any(notEqual(ivec2(meta.xy),cell)))return old;
+    vec2 f=fract(p);
+    vec2 coord=(f*678.+4.)/686.;
+    float mixIn=meta.z;
+    if(f.x<.12)mixIn=min(mixIn,ready(cell-ivec2(1,0),start)+smoothstep(0.,.12,f.x));
+    if(f.y<.12)mixIn=min(mixIn,ready(cell-ivec2(0,1),start)+smoothstep(0.,.12,f.y));
+    if(f.x>.88)mixIn=min(mixIn,ready(cell+ivec2(1,0),start)+smoothstep(0.,.12,1.-f.x));
+    if(f.y>.88)mixIn=min(mixIn,ready(cell+ivec2(0,1),start)+smoothstep(0.,.12,1.-f.y));
+    vec4 tile=textureLod(tiles,vec3(coord,float(id)),0.);
+    return mix(old,tile,weight*mixIn);
+}
+
+vec4 abi(vec2 uv,float footprint) {
+    vec4 a=textureLod(disk,uv,max(0.,log2(footprint*.25)));
+    if(pixel<3.7)a=finer(uv,a,8,0,1.-ramp(1.1,3.7,pixel));
+    if(pixel<1.15)a=finer(uv,a,32,16,1.-ramp(.28,1.15,pixel));
+    return a;
+}
+
+// Use the same normalized detail statistics as Cloud lab. Crossfade three
+// fixed Cartesian planes on the sphere so neither poles nor a longitude
+// seam can stretch or restart the texture.
+vec4 samples(vec3 p,vec3 w,float footprint) {
+    return w.x*pattern(p.yz,footprint,shift)+w.y*pattern(p.zx,footprint,shift.yx)
+          +w.z*pattern(p.xy,footprint,shift*1.3);
+}
+float ridges(vec3 p,vec3 w,float footprint,vec2 warp) {
+    return w.x*clefts(p.yz+warp,footprint,shift)+w.y*clefts(p.zx+warp,footprint,shift.yx)
+           +w.z*clefts(p.xy+warp,footprint,shift*1.3);
+}
+float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,float strength) {
+    float mean=met.g,sigma=met.b*.20,skew=(met.a-.5)*4.;
+    float cover=mix(ramp(.17,.62,mean),mask,.26);
+    vec3 a=abs(p/R);
+    vec3 w=normalize(a*a*a*a);
+    vec3 q=p+vec3(shift,shift.x*.7);
+    // Intermediate scales where the remote observations are less resolved.
+    float amount=1.-ramp(.8,5.,foot);
+    float broad=.85*noise(q*.13)+.60*noise(q*.34)+.39*noise(q*.77);
+    float fullness=ramp(.13,.37,mean)*(1.-ramp(.70,1.,mean));
+    mean+=broad*(.078*coarse+.007)*fullness*amount*strength;
+    float fine=(1.-ramp(.095,.51,foot))*strength;
+    if(fine<.001)return mean;
+    vec4 patches=samples(p,w,foot);
+    float v=weatherDetail(patches,mean,sigma,ice,skew,cover);
+    float deck=(1.-ramp(-.46,.11,skew))*(1.-ice);
+    if(deck>.01){
+        float cell=ridges(p,w,foot,.058*patches.rb);
+        v=mix(v,.78*v+1.05*cell,deck);
+    }
+    v+=.17*noise(q*.82);
+    return cloudLight(mean,sigma,ice,cover,v*fine,fine);
+}
+
+vec3 space(vec2 frag,float r) {
+    vec2 t=frag/2.4;
+    vec3 v=fract(floor(t).xyx*vec3(.1031,.103,.0973));
+    v+=dot(v,v.yzx+33.33);
+    float light=fract((v.x+v.y)*v.z);
+    float star=ramp(.9973,.9999,light)*exp(-11.*dot(fract(t)-.5,fract(t)-.5));
+    return vec3(.010,.020,.036)+vec3(.013,.029,.051)*exp(-max(r-1.,0.)*2.3)+.29*star;
+}
+
+void main() {
+    vec2 xy=(gl_FragCoord.xy-size*.5)*(pixel/R);
+    float r=length(xy);
+    float edge=pixel/R;
+    float z=sqrt(max(0.,1.-r*r));
+    vec3 n=normalize(axes*vec3(xy,z));
+    float mu=dot(sun,n);
+    float scatter=.32+.68*ramp(-.25,.22,mu);
+    vec3 sky=space(gl_FragCoord.xy,r);
+    sky+=scatter*vec3(.19,.49,.89)*(.64*exp(-max(0.,r-1.)*196.)+.18*exp(-max(0.,r-1.)*53.));
+    if(r>1.+edge){color=vec4(sky,1.);return;}
+
+    float cosLat=max(.02,length(n.xy));
+    float foot=pixel/max(.18,z);
+    vec2 uv=vec2(.5+atan(n.y,n.x)/(2.*PI),.5-atan(n.z,length(n.xy))/PI);
+    float lod=max(0.,log2(foot/(9.77*cosLat)));
+    vec4 other=textureLod(world,uv,lod);
+    vec3 fixedGrid=goes(n);
+    vec4 obs=abi(fixedGrid.xy,foot);
+    vec4 aux=textureLod(thermal,fixedGrid.xy,max(0.,log2(foot*.25)));
+    float g=fixedGrid.z;
+    float day=ramp(.12,.36,mu);
+    float infrared=mix(other.b,aux.r,g);
+
+    if(mode!=0){
+        float red=mode==1 ? mix(other.b,obs.r*day,g) : infrared;
+        color=vec4(mix(sky,vec3(red),1.-smoothstep(1.-edge,1.+edge,r)),1.);
+        return;
+    }
+    vec3 ground=textureLod(earth,uv,lod+1.).rgb;
+    float sea=textureLod(water,uv,lod+1.).r;
+    vec3 props=textureLod(relief,uv,lod).rgb;
+    float clear=.19+.21*(1.-sea);
+    float ice=mix(other.g,aux.a,g);
+    float mask=mix(ramp(.03,.39,other.r),aux.g,g);
+    // Over the sunlit disk the overview follows measured red reflectance.
+    // At night retain the thermal estimate. The rest of Earth uses GridSat
+    // infrared and the GFS cloud layer estimates for missing coverage.
+    float albedo=max(0.,(obs.r-clear)/(1.-clear));
+    albedo=mix(albedo,albedo*mask,.69*(1.-sea));
+    float measured=mix((obs.g-.13)/.87,albedo,day);
+    vec4 fallback=vec4(0.,.13+.87*other.r,.055+.235*sin(PI*other.r),.59-.23*other.r);
+    vec4 met=mix(fallback,obs,g);
+    float distant=mix(other.r,measured,g);
+    float fine=1.-ramp(.36,1.97,foot);
+    float level=mix(.13+.87*distant,met.g,fine*.96);
+    float synthetic=0.;
+    if(generation>.001 && foot<5.){
+        float y=formation(n*R,foot,met,ice,mask,1.-g*day,generation);
+        synthetic=y-met.g;
+    }
+    float y=clamp(level+synthetic,.09,1.);
+    float opacity=sat((y-.148)/.852);
+    float zoom=1.-ramp(.18,6.,foot);
+    // Daylight color composite on the Earth albedo map. Closer to the
+    // surface, transition to the marine palette used by the reference study.
+    float h=pow(max(0.,dot(n,normalize(axes[2]+sun))),265.);
+    vec3 ocean=mix(vec3(.023,.090,.172),vec3(.103,.133,.181),zoom);
+    ocean+=vec3(.11,.127,.14)*h*(1.-.77*zoom);
+    ocean+=max(vec3(0.),ground-vec3(.14,.25,.48))*vec3(.26,.42,.31);
+    vec3 land=ground*vec3(.85,.86,.86)*(1.+.47*dot(props.rg-.5,vec2(.56,-.83)));
+    vec3 base=mix(land,ocean,sea);
+    if(foot<1.){
+        vec3 p=n*R+vec3(shift,9.);
+        float fineGround=(.012*noise(p*1.6)+.007*noise(p*12.))*(1.-ramp(.03,.8,foot));
+        base+=fineGround*mix(2.,.46,sea);
+        base+=.008*noise(p*57.)*(1.-ramp(.012,.056,foot));
+    }
+    float cap=ramp(.78,1.,y);
+    vec3 white=mix(vec3(.97,.983,1.),vec3(1.),cap);
+    // Approximate cloud relief with the directional slope and a shadow
+    // displaced down-Sun by the retrieved top height.
+    vec2 gradient=vec2(dFdx(y),dFdy(y));
+    vec2 light=vec2(dot(sun,axes[0]),dot(sun,axes[1]));
+    float ridge=dot(light,gradient)/max(.033,foot);
+    float height=mix(1.4+ice*7.,max(.35,aux.b*18.),g);
+    vec3 sunward=normalize(n+(sun-n*mu)*min(.004,height/(R*max(.3,mu))));
+    vec3 shadowUV=goes(sunward);
+    float up=abi(shadowUV.xy,foot).g;
+    float shade=g*day*ramp(.21,.76,up)*(1.-ramp(.15,.58,y));
+    base*=1.-.39*shade;
+    vec3 rgb=mix(base,white,opacity);
+    rgb-=.056*clamp(ridge,-1.,1.)*ramp(.14,.55,y);
+    // Night coverage remains legible in cool reflected light.
+    float sunlight=ramp(-.20,.38,mu);
+    vec3 ambient=mix(vec3(.44,.54,.69),vec3(1.),sunlight);
+    rgb*=ambient*mix(.87,1.,ramp(.02,.63,mu));
+    rgb+=vec3(.018,.036,.074)*ramp(.28,1.,foot)*(1.-opacity);
+    float limb=pow(1.-z,2.8);
+    vec3 air=mix(vec3(.15,.28,.49),vec3(.52,.76,.98),scatter);
+    rgb=mix(rgb,air,limb*.76);
+    rgb+=vec3(.16,.26,.35)*exp(-z*26.)*scatter;
+    color=vec4(mix(sky,rgb,1.-smoothstep(1.-edge,1.+edge,r)),1.);
+}

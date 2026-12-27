@@ -51,7 +51,7 @@ def target(folder):
 
 def features(d):
     """Predictors depend only on ABI and scene geometry."""
-    mu = float(d["mu"])
+    mu = d["mu"]
     vis = np.sqrt(np.maximum(0.002, d["B02"] / mu))
     texture = np.sqrt(np.maximum(0, blur(vis**2, 2) - blur(vis, 2) ** 2))
     color = np.sqrt(np.maximum(0.001, d["B05"] / mu))
@@ -78,7 +78,7 @@ def features(d):
         np.log1p(d["COD"]),
         d["CPS"],
         d["TEMP"],
-        np.full_like(vis, mu),
+        np.broadcast_to(mu, vis.shape),
         np.linalg.norm(d["motion"], axis=-1),
     ]
     return np.stack(vals).astype("f")

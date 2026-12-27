@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#05090f" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Cloud globe · Orbital</title>
+    <link rel="icon" href="../mark.svg" />
+    <link rel="preload" href="../assets/inter.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="weather.css" />
+    <script type="module" src="main.js"></script>
+  </head>
+  <body>
+    <main>
+      <canvas
+        id="atlas"
+        tabindex="0"
+        aria-label="Weather globe. Drag to rotate, scroll to zoom, or choose a place to visit."
+      ></canvas>
+      <div id="loading" role="status">
+        <img src="../mark.svg" width="70" height="70" alt="" />
+        <h1>Cloud globe</h1>
+        <p id="message">Opening the satellite archive…</p>
+        <progress id="progress" max="7" value="0"></progress>
+      </div>
+      <div id="controls" hidden>
+        <header>
+          <a class="title" href="../" title="Go to the Orbital simulator"
+            ><img src="../mark.svg" width="38" height="38" alt="" />Orbital<span>Cloud globe</span></a
+          >
+          <div id="layers" class="glass" role="group" aria-label="Map layer">
+            <button value="0" aria-pressed="true">Composite</button>
+            <button value="1" title="Sunlight-normalized visible band, infrared outside GOES coverage">
+              Visible
+            </button>
+            <button value="2" title="Thermal infrared with colder features in white">Infrared</button>
+          </div>
+          <nav>
+            <a href="../cloud-lab/" class="glass"
+              >Cloud lab<svg viewBox="0 0 20 20"><path d="M5 15 15 5M6 5h9v9" /></svg
+            ></a>
+            <button
+              id="about"
+              class="glass"
+              aria-label="About the data and controls"
+              aria-haspopup="dialog"
+            >
+              <svg viewBox="0 0 20 20">
+                <circle cx="10" cy="10" r="7.5" />
+                <path d="M10 9v5m0-8v.2" />
+              </svg>
+            </button>
+          </nav>
+        </header>
+        <div id="zoom" class="glass">
+          <button id="in" title="Zoom in" aria-label="Zoom in">
+            <svg viewBox="0 0 20 20"><path d="M10 3v14M3 10h14" /></svg>
+          </button>
+          <input id="range" type="range" min="0" max="1000" value="0" aria-label="Zoom level" />
+          <button id="out" aria-label="Zoom out" title="Zoom out">
+            <svg viewBox="0 0 20 20"><path d="M3 10h14" /></svg>
+          </button>
+          <button id="home" aria-label="Reset globe" title="Return to the Pacific (0)">
+            <svg viewBox="0 0 20 20">
+              <circle cx="10" cy="10" r="8" />
+              <ellipse cx="10" cy="10" rx="3.5" ry="8" />
+              <path d="M2 10h16" />
+            </svg>
+          </button>
+        </div>
+        <div id="hint">Drag to rotate · Scroll or pinch to zoom</div>
+        <div class="bottom">
+          <div class="readout glass">
+            <div class="label">
+              <i id="activity"></i><strong id="sensor">GOES-18</strong> <time id="time"></time>
+            </div>
+            <div id="where"></div>
+            <div id="kind"></div>
+          </div>
+          <div class="travel glass">
+            <button id="places" aria-haspopup="dialog">
+              <svg viewBox="0 0 20 20">
+                <circle cx="10" cy="8" r="2.3" />
+                <path d="M16 8c0 4-6 10-6 10S4 12 4 8a6 6 0 1 1 12 0Z" /></svg
+              >Fly to<svg class="chevron" viewBox="0 0 20 20"><path d="m5 12 5-5 5 5" /></svg>
+            </button>
+            <button id="dive">Dive into clouds</button>
+          </div>
+          <div class="detail">
+            <div id="scale"><span></span><i></i></div>
+            <div class="glass detailActions" hidden>
+              <button id="generate" aria-pressed="true">Detail <span id="blend"></span></button>
+              <button id="shuffle" title="Regenerate fine detail" aria-label="Regenerate fine detail">
+                <svg viewBox="0 0 20 20">
+                  <path
+                    d="M2 5h2c4 0 6 10 11 10h3m-3-3 3 3-3 3M2 15h2c1.7 0 2.7-1 4-3m4-5c1-1.5 2.4-2 3.5-2h2.5m-3-3 3 3-3 3"
+                  />
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <button id="restore" class="glass" aria-label="Restore controls" hidden>
+        <svg viewBox="0 0 20 20">
+          <path d="M1 10q9-13 18 0-9 13-18 0Z" />
+          <circle cx="10" cy="10" r="3" />
+        </svg>
+      </button>
+      <dialog id="fly">
+        <div class="top">
+          <h2>Fly to</h2>
+          <button aria-label="Close" class="close">×</button>
+        </div>
+        <div id="destinations"></div>
+        <form id="coords">
+          <label
+            >Latitude<input
+              required
+              type="number"
+              step="any"
+              min="-90"
+              max="90"
+              placeholder="−9.40"
+              id="lat"
+          /></label>
+          <label
+            >Longitude<input
+              required
+              type="number"
+              step="any"
+              min="-180"
+              max="180"
+              placeholder="−151.60"
+              id="lon"
+          /></label>
+          <button>Go</button>
+        </form>
+      </dialog>
+      <dialog id="help">
+        <div class="top">
+          <h2>Cloud globe</h2>
+          <button aria-label="Close" class="close">×</button>
+        </div>
+        <p class="sub">10 March 2025 · Archived weather</p>
+        <p>
+          Over the Pacific, the view from orbit uses
+          <a href="https://registry.opendata.aws/noaa-goes/">NOAA GOES-18</a>. The full-disk scan began
+          at 20:20 UTC. Visible red gives the small cloud shapes in daylight. Thermal infrared and the
+          cloud mask supply night coverage.
+        </p>
+        <p>
+          Zoom in to reveal the simulation. A model trained on Sentinel-2C predicts brightness and
+          texture from GOES. The shader fills in individual cloud edges and gaps. These features are
+          synthetic below the resolution of the satellite. The scene is separate from the time-aligned
+          comparisons in <a href="../cloud-lab/">Cloud lab</a>.
+        </p>
+        <p>
+          Beyond the GOES limb,
+          <a
+            href="https://www.ncei.noaa.gov/products/climate-data-records/geostationary-IR-channel-brightness-temperature"
+            >NOAA GridSat-B1</a
+          >
+          infrared at 21:00 UTC and <a href="https://registry.opendata.aws/noaa-gfs-bdp-pds/">GFS</a> at
+          20:00 UTC guide the composite. Polar regions and gaps use the forecast. The readout describes
+          the center of the view.
+        </p>
+        <p>
+          Visible shows the red band adjusted for sunlight. Infrared shows colder areas in white. Outside
+          GOES coverage both switches show the infrared mosaic, with modeled gaps. The land and water
+          basemap is illustrative.
+        </p>
+        <h3>Controls</h3>
+        <p>
+          Drag or use the arrow keys to explore. Pinch, scroll, double-click or press + and − to zoom.
+          Press 0 to reset, H to hide controls, or hold Space to temporarily remove procedural detail.
+        </p>
+        <small
+          >Contains modified Copernicus Sentinel data 2025. Earth textures from NASA Blue Marble. See
+          <a href="./maps/info.json">snapshot metadata</a>.</small
+        >
+      </dialog>
+    </main>
+  </body>
+</html>
