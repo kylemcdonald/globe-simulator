@@ -10,7 +10,8 @@ uniform vec3 probe; // Asks for the distance along one ray instead of an image.
 uniform vec4 rect, localRect, oldRect;
 uniform sampler2DArray veilMap;
 uniform sampler2DArray waveMap;
-uniform sampler2D windMap;
+uniform sampler2D windMap, oldWind;
+uniform float windMix, drift;
 uniform sampler2D landMap, oceans, normals, tile, localMap, oldMap;
 flat in vec3 solarDisk;
 flat in float solarFlux;
@@ -608,9 +609,12 @@ Material material(vec3 n,float foot,out vec3 tilted,out float cities,out float v
   cities=pow(sat((props.b-.073)*1.33),1.67);
   // Mean square slope of an unresolved sea (Cox-Munk). The low-level
   // wind weakens at the surface, especially over sheltered inland water.
-  vec2 wind=(textureLod(windMap,uv,max(l-3.,0.)).rg-.502)*80.;
+  vec2 air=uv-vec2(drift/(2.*PI*R),0.);
+  float lod=max(l-3.,0.);
+  float speed=length(textureLod(windMap,air,lod).rg-.502)*80.;
+  if(windMix<1.)speed=mix(length(textureLod(oldWind,air,lod).rg-.502)*80.,speed,windMix);
   float fetch=textureLod(oceans,uv,max(l,1.)).r;
-  variance=.003+.00512*min(20.,length(wind))*.75*fetch;
+  variance=.003+.00512*min(20.,speed)*.75*fetch;
   return base;
 }
 vec3 surface(vec3 ro,vec3 rd,inout float t){
@@ -696,7 +700,7 @@ vec3 film(vec3 x){
   // Compress by the brightest channel to keep the hue of the glitter path,
   // then blend in a little per-channel response.
   // Broad, overlapping sensor bands integrate the spectrum before development.
-  x=mat3(.91,.05,.022, .052,.926,.034, .0,.080,.998)*max(x,vec3(0.));
+  x=mat3(.925,.05,.021, .055,.934,.034, .006,.090,1.052)*max(x,vec3(0.));
   float peak=max(1.e-5,max(x.r,max(x.g,x.b)));
   #define SHOULDER(v) (v*(2.35*v+.05))/(v*(2.2*v+.62)+.13)
   vec3 hue=mix(x/peak,vec3(1.),smoothstep(10.,50.,peak))*min(1.,SHOULDER(peak));

@@ -20,8 +20,8 @@ const RANGE = 240
 const DAYLIGHT = -2.5
 const HAZE = 0.74
 const hourOf = (utc) => Math.round(Date.parse(utc) / 3600000)
-const imageMaps = ['transMap', 'bounceMap', 'waveMap', 'windMap', 'landMap', 'oceans', 'normals', 'tile', 'localMap', 'oldMap']
-// The first fifteen are used by the image pass, the rest only by preparation.
+const imageMaps = ['transMap', 'bounceMap', 'waveMap', 'windMap', 'oldWind', 'landMap', 'oceans', 'normals', 'tile', 'localMap', 'oldMap']
+// The first sixteen are used by the image pass, the rest only by preparation.
 const slots = ['fieldMap', 'shadeMap', 'peakMap', 'noiseMap', 'veilMap', ...imageMaps]
 slots.push('blank', 'weatherMap', 'rawMap', 'previous', 'coverMap', 'lowMap', 'deepMap', 'cirrusMap', 'clearMap')
 
@@ -134,7 +134,7 @@ export async function createRenderer(canvas, progress = () => {}) {
   // hour resident so fly() can start synchronously, including from free flight.
   const analyses = new Map()
   const initial = hourOf(descent.utc)
-  let active = initial
+  let active = initial, prior = initial, switched = -Infinity
   function analysis(hour) {
     if (analyses.has(hour)) return analyses.get(hour).pending
     const directory = new Date(hour * 3600000).toISOString().slice(0, 13).replace(/\D/g, '')
@@ -147,16 +147,26 @@ export async function createRenderer(canvas, progress = () => {}) {
     })).then((entries) => { record.fields = Object.fromEntries(entries) })
     return record.pending
   }
-  function useWeather(hour) {
-    // Keep the previous weather through a flight until all four maps are ready.
-    if (analyses.get(hour)?.fields) active = hour
+  function useWeather(hour, opts) {
+    // Keep the previous weather until all fields are ready. Waves respond
+    // over the same interval as the cloud maps, even when the anchor moves.
+    const now = opts.now ?? performance.now()
+    if (active !== hour && analyses.get(hour)?.fields) {
+      prior = active
+      active = hour
+      switched = now
+    }
+    if (!opts.live || now - switched >= DISSOLVE) prior = active
+    const k = prior === active ? 1 : clamp((now - switched) / DISSOLVE, 0, 1)
+    state.windMix = k * k * (3 - 2 * k)
+    maps.oldWind = analyses.get(prior).fields.windMap
     const record = analyses.get(active)
     Object.assign(maps, record.fields)
     analyses.delete(active)
     analyses.set(active, record)
     for (const [key, old] of analyses) {
       if (analyses.size <= 3) break
-      if (!old.fields || key === initial || key === active) continue
+      if (!old.fields || key === initial || key === active || key === prior || key === hour) continue
       for (const map of Object.values(old.fields)) gl.deleteTexture(map.tex)
       analyses.delete(key)
     }
@@ -417,6 +427,8 @@ void main(){
   }
 
 
+  // Reuse storage for the rays sampled every frame during flight.
+  const samples = []
   // Rays through the frame tell which part of the globe needs which level of detail.
   function footprints(view) {
     const out = []
@@ -425,10 +437,11 @@ void main(){
       for (let i = -6; i <= 6; i++) {
         const x = (i / 6) * lens[0],
           y = (j / 4 - shift) * lens[1]
-        let d = [0, 1, 2].map((k) => m[k] * x + m[3 + k] * y + m[6 + k])
-        const n = Math.hypot(...d)
-        d = d.map((v) => v / n)
-        const b = e[0] * d[0] + (e[1] + R) * d[1] + e[2] * d[2]
+        const n = Math.hypot(x, y, 1)
+        const dx = (m[0] * x + m[3] * y + m[6]) / n
+        const dy = (m[1] * x + m[4] * y + m[7]) / n
+        const dz = (m[2] * x + m[5] * y + m[8]) / n
+        const b = e[0] * dx + (e[1] + R) * dy + e[2] * dz
         const shell = (h) => {
           const c = e[0] ** 2 + e[1] ** 2 + e[2] ** 2 + 2 * R * e[1] - h * (2 * R + h)
           const q = b * b - c
@@ -442,13 +455,15 @@ void main(){
         const steps = view.height < 60 ? 10 : 2
         for (let k = 0; k <= steps; k++) {
           const t = from * (to / from) ** (k / steps)
-          const p = [0, 1, 2].map((a) => e[a] + d[a] * t)
-          const l = Math.hypot(p[0], p[1] + R, p[2])
-          const s = (2 * R) / (l + p[1] + R)
+          const px = e[0] + dx * t, py = e[1] + R + dy * t, pz = e[2] + dz * t
+          const s = (2 * R) / (Math.hypot(px, py, pz) + py)
           if (!(s > 0 && s < 4)) continue
-          const g = [p[0] * s, p[2] * s]
+          const g = (samples[out.length] ??= [0, 0, 0])
+          g[0] = px * s
+          g[1] = pz * s
           const texel = t * view.pixel * (1 + (g[0] ** 2 + g[1] ** 2) / (4 * R * R))
-          out.push([...g, Math.log2(texel / windows[0][3]) * 0.5 + 0.25])
+          g[2] = Math.log2(texel / windows[0][3]) * 0.5 + 0.25
+          out.push(g)
         }
       }
     return out.sort((a, b) => a[2] - b[2])
@@ -498,9 +513,13 @@ void main(){
       const box = [1e9, 1e9, -1e9, -1e9]
       for (const [x, z, want] of points) {
         if (want > level + 1) break
-        const next = [Math.min(box[0], x), Math.min(box[1], z), Math.max(box[2], x), Math.max(box[3], z)]
-        if (Math.max(next[2] - next[0], next[3] - next[1]) > size * 0.82) continue
-        next.forEach((v, i) => (box[i] = v))
+        const left = Math.min(box[0], x), bottom = Math.min(box[1], z)
+        const right = Math.max(box[2], x), top = Math.max(box[3], z)
+        if (Math.max(right - left, top - bottom) > size * 0.82) continue
+        box[0] = left
+        box[1] = bottom
+        box[2] = right
+        box[3] = top
       }
       if (level === LEVELS - 1) box.splice(0, 4, 0, 0, 0, 0)
       if (box[0] > 1e8) return
@@ -665,6 +684,8 @@ void main(){
       bank: view.bank ?? 0,
       detail: view.detail ?? 0,
       transition: view.transition ?? 1,
+      windMix: state.windMix,
+      drift: state.drift,
     }
     for (const [name, value] of Object.entries(values)) gl.uniform1f(l[name], value)
     const adapting = expose(l, view, opts)
@@ -674,7 +695,7 @@ void main(){
     gl.uniform1f(l.exposure, stops + (opts.exposure ?? 0))
     triangle()
     gl.bindVertexArray(null)
-    return changing || adapting
+    return changing || adapting || state.windMix < 1
   }
 
   // Automatic exposure. A sparse image of the view is measured, and the exposure eases
@@ -688,6 +709,7 @@ void main(){
   gl.bufferData(gl.PIXEL_PACK_BUFFER, METER[0] * METER[1] * 16, gl.STREAM_READ)
   gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
   const light = new Float32Array(METER[0] * METER[1] * 4)
+  const luminance = new Float64Array(METER[0] * METER[1])
   let stops,
     goal,
     fence,
@@ -699,26 +721,28 @@ void main(){
     const b = e[0] * m[6] + (e[1] + R) * m[7] + e[2] * m[8]
     const q = b * b - (e[0] ** 2 + e[1] ** 2 + e[2] ** 2 + 2 * R * e[1])
     if (q > 0 && b < 0) mu = Math.max(mu, up(e.map((v, i) => v + m[6 + i] * (-b - Math.sqrt(q)))))
-    return DAYLIGHT + 0.5 - Math.log2(clamp(mu + 0.04, 0.002, 1))
+    return DAYLIGHT + 1 - Math.log2(clamp(mu + 0.04, 0.002, 1))
   }
   function judge(cap) {
-    const seen = []
+    let count = 0
     for (let i = 0; i < light.length; i += 4)
-      if (light[i + 3] > 0.5) seen.push(0.25 * light[i] + 0.6 * light[i + 1] + 0.15 * light[i + 2])
+      if (light[i + 3] > 0.5) luminance[count++] = 0.25 * light[i] + 0.6 * light[i + 1] + 0.15 * light[i + 2]
     // Direct irradiance per solid angle. Give specular highlights less
     // weight than diffuse light so the surroundings retain some detail.
     const direct = Math.max(0, Math.abs(light[3]) - 1)
     const limit = Math.log2(0.8 / Math.max(1e-6, direct * 0.34))
-    if (seen.length < 8) return Math.min(limit, goal ?? DAYLIGHT)
-    seen.sort((a, b) => a - b)
-    const top = seen[Math.floor(seen.length * 0.985)]
+    if (count < 8) return Math.min(limit, goal ?? DAYLIGHT)
+    const seen = luminance.subarray(0, count).sort()
+    const top = seen[Math.floor(count * 0.985)]
     // The night side of the globe says nothing about its day side.
-    const lit = seen.filter((v) => v > top * 0.03)
-    if (!lit.length) return Math.min(limit, DAYLIGHT)
-    const high = lit[Math.floor(lit.length * 0.94)]
-    const middle = Math.exp(lit.reduce((a, v) => a + Math.log(v), 0) / lit.length)
+    let first = 0, sum = 0
+    while (first < count && seen[first] <= top * 0.03) first++
+    if (first === count) return Math.min(limit, DAYLIGHT)
+    for (let i = first; i < count; ++i) sum += Math.log(seen[i])
+    const high = seen[first + Math.floor((count - first) * 0.94)]
+    const middle = Math.exp(sum / (count - first))
     // Keep bright clouds just below white, and a dim, even view from turning gray.
-    const want = Math.min(cap, limit, Math.log2(Math.min(0.90 / high, 0.21 / middle)))
+    const want = Math.min(cap, limit, Math.log2(Math.min(0.93 / high, 0.21 / middle)))
     // Dusk stays darker than noon, and deep night stays dark.
     return want < DAYLIGHT ? want : DAYLIGHT + 7 * (1 - Math.exp(-(want - DAYLIGHT) / 8.5))
   }
@@ -779,7 +803,7 @@ void main(){
     return [Math.asin(s[1]) / rad, Math.atan2(s[0], s[2]) / rad]
   }
   function fly(t, opts = {}) {
-    useWeather(initial)
+    useWeather(initial, opts)
     const view = flight(t, opts.look)
     const aspect = canvas.width / canvas.height
     // Match the reference frame. Taller windows see more sky and sea.
@@ -871,7 +895,7 @@ void main(){
     return anchor.world
   }
   function render(s, cam, opts = {}, region = regionAt(s, cam)) {
-    useWeather(hourOf(s.utc ?? descent.utc))
+    useWeather(hourOf(s.utc ?? descent.utc), opts)
     const { width: w, height: h } = canvas
     const wrap = (tex) => tex && { tex, target: gl.TEXTURE_2D }
     maps.tile = wrap(textures.get('assets/' + region + '.webp?v=2')?.tex)

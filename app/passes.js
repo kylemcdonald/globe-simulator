@@ -221,7 +221,19 @@ void main(){
   // Clouds gather in groups of tens of kilometers and leave clear lanes. Each layer has its own.
   vec3 broad=noiseAt(n+.41,420.,foot),meso=noiseAt(n+.13,64.,foot);
   float cells=noiseAt(n,150.,foot).y;
-  float uneven=(meso.z-.5)*.96+(broad.z-.5)*1.52+(cells-.71)*.70*(1.-low.a);
+  // Advection stretches moisture along the lower wind. Average over the
+  // path of the air, retaining the variance of the unresolved fluctuations.
+  vec2 flow=(climate(windMap,n,foot).rg-.502)*80.;
+  vec3 east=normalize(vec3(n.z,0.,-n.x)+1.e-5);
+  vec3 path=(east*flow.x+cross(n,east)*flow.y)*(2.4/R);
+  float lanes=0.;
+  for(int j=-2;j<=2;j++)lanes+=noiseAt(n+.41+path*float(j),420.,foot).z-.5;
+  float broadScale=lanes*.2*sqrt(1.+.10*length(flow));
+  float uneven=(meso.z-.5)*.96+broadScale*1.7+(cells-.71)*.70*(1.-low.a);
+  // In open-cell convection, sinking air clears the center. Only the
+  // rising walls (outer fifth of the cell radius) can retain condensate.
+  float openCell=max(0.,1.-2.*a.low.a);
+  low.r*=mix(1.,1.-sq(.8),openCell);
   // Shallow, unorganized cumulus occupy only the saturated cores.
   float depth=max(.2,low.g-base);
   low.r*=mix(.62,1.,max(low.a,smoothstep(.55,1.9,depth)));
