@@ -28,6 +28,5 @@ export const places = [
   lens,
   camera: lookAt(lat, lon, 420, tilt, bearing, lens),
   sun: [clamp(0.65 * lat, -23, 23), lon + solarOffset],
-  film: [0.17, 0.87, 0.145, 0.76, 1.09],
   clouds,
 }))

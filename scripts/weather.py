@@ -1,5 +1,10 @@
-"""Compile monochrome cloud controls and display copies. Never sample photo colors in the renderer."""
+"""Estimate cloud amounts from the photographs and make display copies.
 
+scripts/controls.py projects the estimates onto the globe. No photo color reaches the renderer.
+"""
+
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
 from pathlib import Path
 
 import cv2
@@ -83,8 +88,10 @@ def compile_image(file):
         cov *= 0.44 + 0.56 * smooth(detail, -0.12, 0.15)
         cov *= smooth(0.6 - y + 0.14 * (0.5 - x), -0.085, 0.05)
     if frame == 394484:
-        cov = (0.044 + smooth(x - 0.21 * y, 0.48, 0.67) * 0.31) * (1 - smooth(red, 0.58, 0.76))
-        cov += smooth(detail, 0.035, 0.23) * 0.41
+        # Cloud is neutral next to the blue haze over sea and land. The glitter is
+        # brighter than any cloud here, so leave it and its shoreline open.
+        glitter = blur(np.float32(cv2.dilate(np.float32(blur(red, 6) > 0.72), np.ones((25, 25), "uint8"))), 14)
+        cov = smooth(red / np.maximum(blue, 0.05), 0.52, 0.93) * smooth(red, 0.2, 0.62) * (1 - smooth(glitter, 0.05, 0.6))
     if frame == 420661:
         cov = (0.105 + smooth(abs(x - 0.51), 0.1, 0.32) * 0.32 + 0.18 * mask) * (
             0.5 + 0.5 * smooth(detail, -0.14, 0.09)
@@ -117,48 +124,12 @@ def compile_image(file):
         neighborhood = np.maximum(neighborhood, cores * 0.76)
         cov = np.maximum(cov, cores * 0.68)
     field = np.stack([cov, neighborhood, cells], axis=-1)
-    Image.fromarray(np.uint8(field * 255)).save(f"app/weather/{frame}.webp", quality=90)
-
-
-def noise():
-    """Pack independent flow components and cellular ridges into one 3D lookup."""
-    from scipy.ndimage import zoom
-    from scipy.spatial import cKDTree
-
-    rng = np.random.default_rng(72)
-    n = 128
-
-    def fractal():
-        a = np.zeros((n,) * 3, "float32")
-        for size, weight in [(4, 1), (8, 0.56), (16, 0.36), (32, 0.24), (64, 0.17), (128, 0.095)]:
-            grid = rng.standard_normal((size,) * 3, dtype="float32")
-            a += weight * zoom(grid, n / size, mode="grid-wrap", grid_mode=True, order=3)
-        return a
-
-    def cells(size):
-        # Difference of distances to the two closest centers. Narrow valleys
-        # survive at lobe boundaries where a smooth fractal would merge them.
-        tree = cKDTree(rng.random((size**3, 3)), boxsize=1)
-        out = np.empty((n,) * 3, "float32")
-        for i in range(0, n, 8):
-            xyz = np.mgrid[i : i + 8, :n, :n].reshape(3, -1).T / n
-            a, b = tree.query(xyz, k=2, workers=6)[0].T
-            out[i : i + 8] = np.sqrt((b - a) * size).reshape(8, n, n)
-        return out
-
-    def normalize(a):
-        return np.uint8(np.clip(128 + (a - a.mean()) * (49 / a.std()), 0, 255))
-
-    flow = [fractal(), fractal()]
-    ridges = cells(6) + 0.54 * cells(13) + 0.28 * cells(25)
-    volume = np.stack([normalize(a) for a in [*flow, ridges]], axis=-1)
-    packed = volume.reshape(16, 8, n, n, 3).transpose(0, 2, 1, 3, 4).reshape(16 * n, 8 * n, 3)
-    Image.fromarray(packed).save("app/assets/noise.png")
+    Image.fromarray(np.uint8(field * 255)).save(f"data/weather/{frame}.png")
 
 
 if __name__ == "__main__":
-    for d in ["photos", "thumbs", "weather"]:
-        Path("app/" + d).mkdir(exist_ok=True)
-    for file in Path("references").glob("iss*.jpg"):
-        compile_image(file)
-    noise()
+    for d in ["app/photos", "app/thumbs", "data/weather"]:
+        Path(d).mkdir(exist_ok=True, parents=True)
+    cv2.setNumThreads(2)
+    with ProcessPoolExecutor(5, get_context("spawn")) as pool:
+        list(pool.map(compile_image, sorted(Path("references").glob("iss*.jpg"))))

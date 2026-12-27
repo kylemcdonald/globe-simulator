@@ -13,16 +13,13 @@ from check import browser_options, launch
 OUT = Path("data/descent")
 WIDTH, HEIGHT = 1280, 720
 SETUP = """
-import {createDescent} from './descent.js'
+import {createRenderer} from './renderer.js'
 const canvas=document.querySelector('canvas')
 canvas.width=WIDTH;canvas.height=HEIGHT
-const gl=canvas.getContext('webgl2',{alpha:false,antialias:false,depth:false,powerPreference:'high-performance'})
-const get=path=>fetch(path)
-const image=async path=>createImageBitmap(await (await get(path)).blob(),{premultiplyAlpha:'none',colorSpaceConversion:'none'})
-const flight=await createDescent(gl,get,image)
+const engine=await createRenderer(canvas), gl=engine.gl
 const pixel=new Uint8Array(4),sync=()=>gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel)
 window.capture=(t,quality)=>{
-  flight.render(t)
+  engine.fly(t)
   if(gl.getError())throw Error('GL draw failed at '+t)
   return canvas.toDataURL(quality?'image/jpeg':'image/png',quality).split(',')[1]
 }
@@ -30,7 +27,7 @@ window.time=t=>{
   // Move by one frame each time, as in playback. Report the median.
   const all=[]
   for(let i=-2;i<9;i++){
-    const start=performance.now();flight.render(t+i/60);sync()
+    const start=performance.now();engine.fly(t+i/60);sync()
     if(i>=0)all.push(performance.now()-start)
   }
   return all.sort((a,b)=>a-b)[4]

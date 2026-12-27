@@ -1,5 +1,6 @@
 import { scenes, descent, clamp } from './scenes.js'
 import { createRenderer } from './renderer.js'
+import { LENGTH } from './flight.js'
 import { Camera } from './camera.js'
 import { places } from './places.js'
 import { icon } from './icons.js'
@@ -40,8 +41,6 @@ const buttons = views.map((s, i) => {
   return el
 })
 let engine,
-  boarding,
-  flight,
   scene = views[start],
   index = start,
   camera = new Camera(scene)
@@ -121,7 +120,7 @@ function updateControls() {
     )
     el.previousElementSibling.value = (unit === '%' ? Math.round(100 * v) : +v.toFixed(2)) + unit
   }
-  $('observed').closest('label').hidden = !scene.field || camera.at[2] >= 4000
+  $('observed').closest('label').hidden = !scene.id || camera.at[2] >= 4000
   $('observed').checked = opts.guidance !== 0
 }
 function updateCaption() {
@@ -149,7 +148,7 @@ function updateCaption() {
   })
   $('frame-info').hidden = !index
   $('frame-info').innerHTML = scene.flight
-    ? 'The descent is one simulated world seen from 487 km down to 8 m. Its path, weather and sandbar are illustrative, reconstructed from a reference video. They do not depict a real place.'
+    ? 'The descent crosses the central Pacific to a sandbar placed near Caroline Island, from 487 km down to 8 m. It uses the same Earth, atmosphere and clouds as every other view. Its path, weather and sandbar were reconstructed from a reference video and do not record a real day.'
     : !index
     ? ''
     : scene.caption +
@@ -167,6 +166,8 @@ function updateCaption() {
         : '')
   updateControls()
 }
+const degrees = (x, positive, negative) =>
+  Math.abs(x).toFixed(2) + '° ' + (x < 0 ? negative : positive)
 function draw(output = false) {
   if (!engine) return
   const w = innerWidth,
@@ -189,8 +190,8 @@ function draw(output = false) {
   if (canvas.height !== height) canvas.height = height
   if (scene.flight) {
     canvas.style.clipPath = ''
-    const view = flight.render(elapsed / 1000, { ...opts, look })
-    $('position').textContent = 'Open ocean, no fixed location'
+    const view = engine.fly(elapsed / 1000, { ...opts, look })
+    $('position').textContent = degrees(scene.camera[0], 'N', 'S') + '   ' + degrees(scene.camera[1], 'E', 'W')
     $('height').querySelector('span').textContent =
       view.height < 1
         ? Math.round(view.height * 1000) + ' m'
@@ -199,8 +200,6 @@ function draw(output = false) {
     return
   }
   const view = camera.layout(w / h)
-  const degrees = (x, positive, negative) =>
-    Math.abs(x).toFixed(2) + '° ' + (x < 0 ? negative : positive)
   $('position').textContent = degrees(camera.at[0], 'N', 'S') + '   ' + degrees(camera.at[1], 'E', 'W')
   if (!$('comparison').hidden) {
     canvas.style.clipPath =
@@ -259,7 +258,7 @@ function setPlaying(value) {
     setCompare(false)
     editor(false)
     lastTime = performance.now()
-    if (elapsed >= duration() - 300 || (scene.flight && elapsed >= flight.length * 1000)) elapsed = 0
+    if (elapsed >= duration() - 300 || (scene.flight && elapsed >= LENGTH * 1000)) elapsed = 0
   }
   goal = elapsed
   icon($('play'), value ? 'pause' : 'play')
@@ -283,21 +282,6 @@ function pauseForInput() {
   elapsed = 0
   strip.style.setProperty('--progress', 0)
 }
-// Build the flight renderer on first use, in the same graphics context.
-async function board() {
-  const get = async (path) => {
-    const response = await fetch(path)
-    if (!response.ok) throw Error('Could not load ' + path)
-    return response
-  }
-  const image = async (path) =>
-    createImageBitmap(await (await get(path)).blob(), {
-      premultiplyAlpha: 'none',
-      colorSpaceConversion: 'none',
-    })
-  const { createDescent } = await import('./descent.js')
-  return createDescent(engine.gl, get, image)
-}
 async function select(i, auto = false, place) {
   if (!engine) return
   if (!auto) pauseForInput()
@@ -307,17 +291,7 @@ async function select(i, auto = false, place) {
   const s = place || views[next]
   elapsed = 0
   try {
-    if (s.flight) {
-      try {
-        flight = await (boarding ||= board())
-      } catch (error) {
-        // The other views remain available on devices that cannot draw this one.
-        console.error(error)
-        buttons[next].hidden = true
-        if (token === sequence) return select(i < index && i >= 0 ? i - 1 : 0, auto)
-        return
-      }
-    } else await engine.prepare(s, engine.regionAt(s, s.camera))
+    if (!s.flight) await engine.prepare(s, engine.regionAt(s, s.camera))
     if (token !== sequence) return
     elapsed = goal = 0
     look = [0, 0]
@@ -338,7 +312,7 @@ async function select(i, auto = false, place) {
 }
 function duration() {
   // The final view holds for a moment before the tour moves on.
-  return scene.flight ? flight.length * 1000 + 2600 : index === 0 ? 15000 : 9500
+  return scene.flight ? LENGTH * 1000 + 2600 : index === 0 ? 15000 : 9500
 }
 function animate(time) {
   if (playing && !document.hidden) {
@@ -347,7 +321,7 @@ function animate(time) {
     strip.style.setProperty('--progress', elapsed / duration())
     if (elapsed >= duration()) {
       if (scene.flight && !tour) {
-        elapsed = flight.length * 1000
+        elapsed = LENGTH * 1000
         setPlaying(false)
       } else select(index + 1, true)
     } else if (scene.flight) draw()
@@ -386,7 +360,7 @@ function zoom(delta, x, y) {
   setCompare(false)
   pauseForInput()
   if (scene.flight) {
-    goal = clamp(goal + delta * 2600, 0, flight.length * 1000)
+    goal = clamp(goal + delta * 2600, 0, LENGTH * 1000)
     return
   }
   camera.scale(delta, x, y)

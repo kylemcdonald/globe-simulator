@@ -1,11 +1,19 @@
-import { pose, unit, clamp } from './scenes.js'
+import { unit, clamp, frame, toLocal, localView, R, descent, scenes } from './scenes.js'
+import { flight } from './flight.js'
+import * as passes from './passes.js'
 import { coverage, mosaic, footprint } from './tiles.js'
 
-const vertex = `#version 300 es
-void main(){
-  vec2 p=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.);
-  gl_Position=vec4(p,0.,1.);
-}`
+// Width in km of the nested maps around the area in view. Each has a quarter of
+// the detail of the one before. The last one spans a hemisphere.
+const SIZES = [24, 96, 384, 1536, 6144, 24576]
+const LEVELS = SIZES.length
+const PEAK = 256
+const neutral = scenes[0]
+const TOP = 14.2
+const image2D = ['transMap', 'bounceMap', 'wave0', 'wave1', 'wave2', 'landMap', 'oceans', 'normals', 'tile', 'localMap', 'oldMap']
+// The first sixteen are used by the image pass, the rest only by preparation.
+const slots = ['fieldMap', 'shadeMap', 'peakMap', 'noiseMap', 'veilMap', ...image2D]
+slots.push('blank', 'weatherMap', 'rawMap', 'previous', 'coverMap', 'kindMap', 'cirrusMap', 'patchMap')
 
 async function get(path) {
   const res = await fetch(path)
@@ -13,6 +21,7 @@ async function get(path) {
   return res
 }
 
+// One Earth for every view: control maps, clouds, air, land and sea share these passes.
 export async function createRenderer(canvas, progress = () => {}) {
   const gl = canvas.getContext('webgl2', {
     alpha: false,
@@ -21,29 +30,17 @@ export async function createRenderer(canvas, progress = () => {}) {
     powerPreference: 'high-performance',
   })
   if (!gl) throw Error('WebGL 2 is unavailable. Enable graphics acceleration in your browser.')
+  if (!gl.getExtension('EXT_color_buffer_float')) throw Error('This device has no floating-point render targets.')
+  gl.getExtension('OES_texture_float_linear')
   const textures = new Map(),
     maps = {}
   const ready = []
   const lowMemory = matchMedia('(pointer: coarse)').matches || navigator.deviceMemory <= 4
   const max = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), lowMemory ? 4096 : 8192)
-  const slots = [
-    'landMap',
-    'oceans',
-    'normals',
-    'deck',
-    'tile',
-    'field',
-    'turbulence',
-    'localMap',
-    'oldMap',
-    'occlusion',
-  ]
-  function shader(program, kind, src) {
-    const s = gl.createShader(kind)
-    gl.shaderSource(s, src)
-    gl.compileShader(s)
-    gl.attachShader(program, s)
-  }
+  const array = gl.TEXTURE_2D_ARRAY
+  const FIELD = lowMemory ? 1024 : 2048
+  const WEATHER = lowMemory ? 512 : 1024
+  const SHADE = lowMemory ? 512 : 1024
   const image = async (path) =>
     createImageBitmap(await (await get(path)).blob(), {
       premultiplyAlpha: 'none',
@@ -56,7 +53,7 @@ export async function createRenderer(canvas, progress = () => {}) {
     gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
     gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, mip ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR)
   }
-  async function upload(path, mono = false, wrap = false) {
+  async function upload(path, mono = false, wrap = false, name = 'tile') {
     // Request a smaller decode up front on tablets and phones to avoid
     // allocating three full-size planetary bitmaps alongside GPU textures.
     let bitmap =
@@ -78,6 +75,7 @@ export async function createRenderer(canvas, progress = () => {}) {
       bitmap = next
     }
     const tex = gl.createTexture()
+    gl.activeTexture(gl.TEXTURE0 + slots.indexOf(name))
     setup(gl.TEXTURE_2D, tex, wrap, true)
     gl.texImage2D(
       gl.TEXTURE_2D,
@@ -91,33 +89,24 @@ export async function createRenderer(canvas, progress = () => {}) {
     bitmap.close()
     return tex
   }
-  async function volume() {
-    const b = await image('assets/noise.png?v=2')
-    const c = document.createElement('canvas')
-    c.width = 1024
-    c.height = 2048
-    const ctx = c.getContext('2d')
-    ctx.drawImage(b, 0, 0)
-    b.close()
-    const { data } = ctx.getImageData(0, 0, 1024, 2048)
-    const vol = new Uint8Array(128 ** 3 * 4)
-    for (let z = 0; z < 128; z++)
-      for (let y = 0; y < 128; y++)
-        for (let x = 0; x < 128; x++) {
-          const index = ((z >> 3) * 128 * 1024 + y * 1024 + (z & 7) * 128 + x) * 4
-          const dest = ((z * 128 + y) * 128 + x) * 4
-          for (let channel = 0; channel < 4; channel++) vol[dest + channel] = data[index + channel]
-        }
-    const tex = gl.createTexture()
-    setup(gl.TEXTURE_3D, tex, true, true)
-    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, 128, 128, 128, 0, gl.RGBA, gl.UNSIGNED_BYTE, vol)
-    gl.generateMipmap(gl.TEXTURE_3D)
-    return tex
+  function texture(name, target, format, size, { layers = 0, mip = false, wrap = false, linear = true } = {}) {
+    const tex = (maps[name] = { tex: gl.createTexture(), target })
+    const [w, h = w] = [].concat(size)
+    gl.activeTexture(gl.TEXTURE0 + slots.indexOf(name))
+    gl.bindTexture(target, tex.tex)
+    const count = mip ? Math.log2(w) + 1 : 1
+    if (layers) gl.texStorage3D(target, count, format, w, h, layers)
+    else gl.texStorage2D(target, count, format, w, h)
+    const edge = wrap ? gl.REPEAT : gl.CLAMP_TO_EDGE
+    for (const axis of ['S', 'T', 'R']) gl.texParameteri(target, gl['TEXTURE_WRAP_' + axis], edge)
+    const filter = linear ? gl.LINEAR : gl.NEAREST
+    gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, filter)
+    gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, mip ? gl.LINEAR_MIPMAP_LINEAR : filter)
   }
   function asset(name, promise) {
     ready.push(
       promise.then((tex) => {
-        maps[name] = tex
+        if (tex) maps[name] = { tex, target: gl.TEXTURE_2D }
         progress(name)
       }),
     )
@@ -126,54 +115,366 @@ export async function createRenderer(canvas, progress = () => {}) {
   const regions = Promise.all(
     ['regions', 'cities'].map((name) => get('assets/' + name + '.json').then((r) => r.json())),
   )
-  asset('landMap', upload('assets/earth.jpg', false, true))
-  asset('oceans', upload('assets/water.png', true, true))
-  asset('deck', upload('assets/clouds.jpg', true, true))
-  asset('normals', upload('assets/relief.jpg', false, true))
-  asset('turbulence', volume())
-  const source = await (await get('planet.frag')).text()
-  function build(define = '') {
+  asset('landMap', upload('assets/earth.jpg', false, true, 'landMap'))
+  asset('oceans', upload('assets/water.png', true, true, 'oceans'))
+  asset('normals', upload('assets/relief.jpg', false, true, 'normals'))
+  asset('coverMap', upload('controls/cover.jpg', true, true, 'coverMap'))
+  asset('kindMap', upload('controls/kind.webp', false, true, 'kindMap'))
+  asset('cirrusMap', upload('controls/cirrus.webp', true, false, 'cirrusMap'))
+  // Every patch is part of the same globe, whichever view is open.
+  const patches = await (await get('controls/patches.json')).json()
+  asset('patches', loadPatches())
+  async function loadPatches() {
+    const size = lowMemory ? 512 : 1024
+    const images = await Promise.all(
+      patches.map(async ({ name }) =>
+        createImageBitmap(await (await get('controls/' + name + '.webp')).blob(), {
+          premultiplyAlpha: 'none',
+          colorSpaceConversion: 'none',
+          resizeWidth: size,
+          resizeHeight: size,
+        }),
+      ),
+    )
+    texture('patchMap', array, gl.RGBA8, size, { layers: patches.length, mip: true })
+    images.forEach((b, i) => {
+      gl.texSubImage3D(array, 0, 0, 0, i, size, size, 1, gl.RGBA, gl.UNSIGNED_BYTE, b)
+      b.close()
+    })
+    gl.generateMipmap(array)
+  }
+
+  const [common, frag] = await Promise.all(['earth.glsl', 'earth.frag'].map((f) => get(f).then((r) => r.text())))
+  const head = '#version 300 es\n' + common + '\n'
+  const lit = /* A visible Sun drives lens scatter. Evaluate it once per frame. */ `
+uniform vec3 eye;uniform float height;
+flat out vec3 solarDisk;
+void main(){
+  vec2 m=ground(eye),s=vec2(-1.,0.);
+  for(int l=0;l<LEVELS;l++){
+    vec2 q=(m-levels[l].xy)/levels[l].z+.5;
+    if(max(abs(q.x-.5),abs(q.y-.5))<.49||l==LEVELS-1){s=textureLod(shadeMap,vec3(q,float(l)),0.).xy;break;}
+  }
+  float w=.12+.006*s.y;
+  float up=dot(zenith(eye),sun);
+  solarDisk=solar(height,up)*(height<14.?smoothstep(-w,w,height-s.x):1.);
+  if(height>AIR){
+    // From space the light passes the air twice around its lowest point.
+    float low=length(cross(eye+vec3(0.,R,0.),sun))-R;
+    solarDisk=vec3(1.);
+    if(up<0.)solarDisk=low<0.?vec3(0.):pow(solar(low,0.),vec3(2.));
+    if(up<0.)solarDisk*=smoothstep(-28.,28.,low-12.);
+  }
+  vec2 p=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.);
+  gl_Position=vec4(p,0.,1.);
+}`
+  function start(fs, vs = passes.quad) {
     const program = gl.createProgram()
-    shader(program, gl.VERTEX_SHADER, vertex)
-    shader(program, gl.FRAGMENT_SHADER, source.replace('\n', '\n' + define))
+    for (const [kind, text] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const s = gl.createShader(kind)
+      gl.shaderSource(s, head + text)
+      gl.compileShader(s)
+      gl.attachShader(program, s)
+    }
     gl.linkProgram(program)
     return program
   }
-  function finish(program) {
+  const programs = {
+    noise: start(passes.noise),
+    transmittance: start(passes.transmittance),
+    bounce: start(passes.bounce),
+    weather: start(passes.weather),
+    field: start(passes.field),
+    peak: start(passes.peak),
+    slope: start(passes.slope),
+    veil: start(passes.veil),
+    shade: start(passes.shade),
+    waves: start(passes.waves),
+    image: start(frag, lit),
+  }
+  for (const [name, program] of Object.entries(programs)) {
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
       if (gl.isContextLost()) throw Error('Graphics context lost during startup. Reload to try again.')
-      const logs = gl.getAttachedShaders(program).map((s) => gl.getShaderInfoLog(s))
-      throw Error([gl.getProgramInfoLog(program), ...logs].join('\n'))
+      const logs = (gl.getAttachedShaders(program) || []).map((s) => gl.getShaderInfoLog(s))
+      throw Error(name + ': ' + [gl.getProgramInfoLog(program), ...logs].join('\n'))
     }
-    gl.useProgram(program)
     const loc = {}
+    gl.useProgram(program)
     for (let i = 0; i < gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS); i++) {
-      const { name } = gl.getActiveUniform(program, i)
-      loc[name] = gl.getUniformLocation(program, name)
+      const u = gl.getActiveUniform(program, i).name.replace('[0]', '')
+      loc[u] = gl.getUniformLocation(program, u)
     }
-    slots.forEach((name, i) => gl.uniform1i(loc[name] ?? null, i))
-    return { program, loc }
+    slots.forEach((s, i) => loc[s] && gl.uniform1i(loc[s], i))
+    programs[name] = { program, loc }
   }
-  // Start both compilations before waiting for either one.
-  const [beauty, shade] = [build(), build('#define OCCLUSION\n')].map(finish)
 
-  // Sunlight reaching each interval of the view rays, on a coarse screen grid.
-  // Four intervals share a texel, and the layers are attached eight at a time.
-  const grid = { fbo: gl.createFramebuffer(), stride: 4 }
-  function resizeGrid(w, h) {
-    w = Math.ceil(w / grid.stride) + 1
-    h = Math.ceil(h / grid.stride) + 1
-    if (grid.w === w && grid.h === h) return
-    gl.deleteTexture(maps.occlusion || null)
-    maps.occlusion = gl.createTexture()
-    gl.activeTexture(gl.TEXTURE0 + slots.indexOf('occlusion'))
-    setup(gl.TEXTURE_2D_ARRAY, maps.occlusion, false, false)
-    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, w, h, 16)
-    Object.assign(grid, { w, h })
+  texture('noiseMap', gl.TEXTURE_3D, gl.RGBA8, 128, { layers: 128, mip: true, wrap: true })
+  texture('transMap', gl.TEXTURE_2D, gl.RGBA16F, [512, 128])
+  texture('bounceMap', gl.TEXTURE_2D, gl.RGBA16F, [64, 32])
+  texture('rawMap', array, gl.RGBA16F, FIELD, { layers: 1, linear: false })
+  texture('fieldMap', array, gl.RGBA16F, FIELD, { layers: LEVELS })
+  texture('weatherMap', array, gl.RGBA16F, WEATHER, { layers: LEVELS, mip: true })
+  texture('veilMap', array, gl.RGBA16F, WEATHER, { layers: LEVELS })
+  texture('peakMap', array, gl.R16F, PEAK, { layers: 1, linear: false })
+  const strips = [maps.peakMap]
+  texture('peakMap', array, gl.R16F, PEAK, { layers: 1, linear: false })
+  strips.push(maps.peakMap)
+  texture('peakMap', array, gl.R16F, PEAK, { layers: LEVELS, linear: false })
+  texture('shadeMap', array, gl.RG16F, SHADE, { layers: LEVELS })
+  texture('previous', array, gl.RG16F, SHADE, { layers: LEVELS })
+  const scratch = maps.previous
+  for (let i = 0; i < 3; i++) texture('wave' + i, gl.TEXTURE_2D, gl.RGBA16F, 512, { mip: true, wrap: true })
+  texture('blank', gl.TEXTURE_2D, gl.RGBA8, 1)
+
+  const fbo = gl.createFramebuffer()
+  const empty = gl.createVertexArray()
+  const windows = SIZES.map((size) => [1e9, 1e9, size, size / FIELD])
+  const state = { haze: 1, world: frame(0, 0) }
+  function bind() {
+    slots.forEach((name, i) => {
+      gl.activeTexture(gl.TEXTURE0 + i)
+      const map = maps[name] || maps.blank
+      // A program may not sample a texture of another type from its unit.
+      for (const target of [gl.TEXTURE_2D, array, gl.TEXTURE_3D])
+        gl.bindTexture(target, map.target === target ? map.tex : null)
+    })
+  }
+  function use(name) {
+    const { program, loc } = programs[name]
+    gl.useProgram(program)
+    if (loc.levels) gl.uniform4fv(loc.levels, windows.flat())
+    if (loc.sun) gl.uniform3fv(loc.sun, state.sun)
+    if (loc.world) gl.uniformMatrix3fv(loc.world, false, state.world)
+    if (loc.haze) gl.uniform1f(loc.haze, state.haze)
+    return loc
+  }
+  function target(size, outputs) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo)
+    for (let i = 0; i < 3; i++) {
+      const [map, layer] = outputs[i] || []
+      const point = gl.COLOR_ATTACHMENT0 + i
+      if (!map) gl.framebufferTexture2D(gl.FRAMEBUFFER, point, gl.TEXTURE_2D, null, 0)
+      else if (map.target === gl.TEXTURE_2D) gl.framebufferTexture2D(gl.FRAMEBUFFER, point, gl.TEXTURE_2D, map.tex, 0)
+      else gl.framebufferTextureLayer(gl.FRAMEBUFFER, point, map.tex, 0, layer)
+    }
+    gl.drawBuffers(outputs.map((_, i) => gl.COLOR_ATTACHMENT0 + i))
+    const [w, h = w] = [].concat(size)
+    gl.viewport(0, 0, w, h)
+  }
+  const triangle = () => gl.drawArrays(gl.TRIANGLES, 0, 3)
+  function detach(unit) {
+    gl.activeTexture(gl.TEXTURE0 + slots.indexOf(unit))
+    gl.bindTexture(maps[unit].target, null)
+  }
+  const attach = (unit, map = maps[unit]) => {
+    gl.activeTexture(gl.TEXTURE0 + slots.indexOf(unit))
+    gl.bindTexture(map.target, map.tex)
+  }
+
+  bind()
+  gl.bindVertexArray(empty)
+  gl.disable(gl.BLEND)
+  detach('noiseMap')
+  let loc = use('noise')
+  for (let z = 0; z < 128; z++) {
+    target(128, [[maps.noiseMap, z]])
+    gl.uniform1f(loc.slice, z)
+    triangle()
+  }
+  attach('noiseMap')
+  gl.generateMipmap(gl.TEXTURE_3D)
+  function air() {
+    detach('transMap')
+    use('transmittance')
+    target([512, 128], [[maps.transMap]])
+    triangle()
+    attach('transMap')
+    detach('bounceMap')
+    use('bounce')
+    target([64, 32], [[maps.bounceMap]])
+    triangle()
+    attach('bounceMap')
+  }
+
+  // Draw the clouds of one level from the control maps.
+  function grow(level) {
+    const pass = (name, size, outputs, more = {}) => {
+      const l = use(name)
+      gl.uniform1f(l.layer, level)
+      if (l.resolution) gl.uniform1f(l.resolution, size)
+      if (l.drift) gl.uniform1f(l.drift, state.drift)
+      for (const [k, v] of Object.entries(more)) gl.uniform1f(l[k], v)
+      target(size, outputs)
+      return l
+    }
+    const l = pass('weather', WEATHER, [[maps.weatherMap, level]], {
+      guidance: state.guidance,
+      amount: state.amount,
+      relief: state.relief,
+    })
+    gl.uniform1i(l.patchCount, state.patches.length)
+    gl.uniformMatrix3fv(l.patchFrame, false, state.patches.flatMap((p) => p.frame))
+    gl.uniform2fv(l.patchForm, state.patches.flatMap((p) => [p.size, p.towers]))
+    gl.uniform1iv(l.patchLayer, state.patches.map((p) => p.layer))
+    triangle()
+    attach('weatherMap')
+    gl.generateMipmap(array)
+    pass('field', FIELD, [[maps.rawMap, 0]])
+    triangle()
+    pass('slope', FIELD, [[maps.fieldMap, level]])
+    triangle()
+    attach('peakMap', strips[1])
+    pass('peak', PEAK, [[strips[0], 0]], { axis: 0 })
+    triangle()
+    attach('peakMap', strips[0])
+    pass('peak', PEAK, [[strips[1], 0]], { axis: 1 })
+    triangle()
+    attach('peakMap', strips[1])
+    pass('peak', PEAK, [[maps.peakMap, level]], { axis: 2 })
+    triangle()
+    attach('peakMap')
+    pass('veil', WEATHER, [[maps.veilMap, level]])
+    triangle()
+  }
+  function shadows() {
+    const l = use('shade')
+    gl.uniform1f(l.reach, state.reach)
+    const steps = Math.log2(SHADE)
+    for (let level = LEVELS - 1; level >= 0; level--) {
+      gl.uniform1f(l.layer, level)
+      let from = scratch, to = maps.shadeMap
+      for (let i = -1; i <= steps; i++) {
+        // Ping-pong so that the final pass lands in shadeMap. It also reads
+        // the finished next level, which is why that level lives in both.
+        const last = i === steps
+        attach('previous', from)
+        attach('shadeMap', last || i < 0 ? from : from)
+        gl.uniform1f(l.first, i < 0 ? 1 : 0)
+        gl.uniform1f(l.final, last ? 1 : 0)
+        gl.uniform1f(l.stride, 2 ** Math.max(0, i))
+        target(SHADE, [[to, level]])
+        triangle()
+        ;[from, to] = [to, from]
+      }
+      // Passes = steps + 2. Copy the result so both arrays hold it.
+      gl.readBuffer(gl.COLOR_ATTACHMENT0)
+      attach('previous', to)
+      gl.copyTexSubImage3D(array, 0, 0, 0, level, 0, 0, SHADE, SHADE)
+    }
+    attach('previous', scratch)
+    attach('shadeMap')
+  }
+
+
+  // Rays through the frame tell which part of the globe needs which level of detail.
+  function footprints(view) {
+    const out = []
+    const { eye: e, axes: m, lens, shift } = view
+    for (let j = -4; j <= 4; j++)
+      for (let i = -6; i <= 6; i++) {
+        const x = (i / 6) * lens[0],
+          y = (j / 4 - shift) * lens[1]
+        let d = [0, 1, 2].map((k) => m[k] * x + m[3 + k] * y + m[6 + k])
+        const n = Math.hypot(...d)
+        d = d.map((v) => v / n)
+        const b = e[0] * d[0] + (e[1] + R) * d[1] + e[2] * d[2]
+        const shell = (h) => {
+          const c = e[0] ** 2 + e[1] ** 2 + e[2] ** 2 + 2 * R * e[1] - h * (2 * R + h)
+          const q = b * b - c
+          return q < 0 ? undefined : [-b - Math.sqrt(q), -b + Math.sqrt(q)]
+        }
+        const air = shell(TOP),
+          sea = shell(0)
+        if (!air || air[1] < 0) continue
+        const from = Math.max(air[0], 0.4)
+        const to = sea && sea[0] > 0 ? sea[0] : Math.max(from, view.height > TOP ? -b : Math.min(air[1], 900))
+        const steps = view.height < 60 ? 10 : 2
+        for (let k = 0; k <= steps; k++) {
+          const t = from * (to / from) ** (k / steps)
+          const p = [0, 1, 2].map((a) => e[a] + d[a] * t)
+          const l = Math.hypot(p[0], p[1] + R, p[2])
+          const s = (2 * R) / (l + p[1] + R)
+          if (!(s > 0 && s < 4)) continue
+          const g = [p[0] * s, p[2] * s]
+          const texel = t * view.pixel * (1 + (g[0] ** 2 + g[1] ** 2) / (4 * R * R))
+          out.push([...g, Math.log2(texel / windows[0][3]) * 0.5 + 0.25])
+        }
+      }
+    return out.sort((a, b) => a[2] - b[2])
+  }
+  let shaded = '',
+    lastHaze,
+    weather = ''
+  function prepareClouds(view, opts) {
+    state.haze = view.haze
+    state.sun = view.sun
+    if (view.haze !== lastHaze) air()
+    lastHaze = view.haze
+    Object.assign(state, {
+      amount: opts.clouds ?? 1,
+      relief: opts.depth ?? 1,
+      drift: opts.wind ?? 0,
+      guidance: opts.guidance ?? 1,
+    })
+    const key = [view.world, state.amount, state.relief, state.drift, state.guidance, view.id].join()
+    if (key !== weather) {
+      state.world = view.world
+      windows.forEach((w) => (w[0] = w[1] = 1e9))
+      // The patch of the open photograph lies on top of any it overlaps.
+      state.patches = patches
+        .map((p, layer) => ({ ...p, layer, frame: frame(p.lat, p.lon, p.heading) }))
+        .sort((a, b) => (a.name === String(view.id)) - (b.name === String(view.id)))
+      weather = key
+    }
+    const points = footprints(view)
+    let moved = false
+    windows.forEach((w, level) => {
+      const size = w[2]
+      // Take the finest areas first until the window is full.
+      const box = [1e9, 1e9, -1e9, -1e9]
+      for (const [x, z, want] of points) {
+        if (want > level + 1) break
+        const next = [Math.min(box[0], x), Math.min(box[1], z), Math.max(box[2], x), Math.max(box[3], z)]
+        if (Math.max(next[2] - next[0], next[3] - next[1]) > size * 0.82) continue
+        next.forEach((v, i) => (box[i] = v))
+      }
+      if (level === LEVELS - 1) box.splice(0, 4, 0, 0, 0, 0)
+      if (box[0] > 1e8) return
+      const half = size * 0.485
+      const inside = box[0] > w[0] - half && box[2] < w[0] + half && box[1] > w[1] - half && box[3] < w[1] + half
+      if (inside) return
+      // Texels stay on a fixed grid, so a moving window never changes a cloud.
+      const snap = (size / FIELD) * 32
+      w[0] = Math.round((box[0] + box[2]) / 2 / snap) * snap
+      w[1] = Math.round((box[1] + box[3]) / 2 / snap) * snap
+      grow(level)
+      moved = true
+    })
+    // Shadows reach 44 km below the cloud tops and 4,000 km from above them.
+    const u = clamp((view.height - 8) / 9, 0, 1)
+    state.reach = 44 * (4000 / 44) ** (u * u * (3 - 2 * u))
+    const sunKey = [...view.sun.map((v) => v.toFixed(5)), state.reach.toFixed(1)].join()
+    if (moved || sunKey !== shaded) shadows()
+    shaded = sunKey
+  }
+  let sea
+  function waves(time) {
+    if (sea === time) return
+    sea = time
+    for (let i = 0; i < 3; i++) detach('wave' + i)
+    const l = use('waves')
+    gl.uniform1f(l.time, time)
+    target(512, [[maps.wave0], [maps.wave1], [maps.wave2]])
+    triangle()
+    for (let i = 0; i < 3; i++) {
+      attach('wave' + i)
+      gl.generateMipmap(gl.TEXTURE_2D)
+    }
   }
   const [frames, cities] = await regions
   const bounds = { ...frames, ...cities }
   await Promise.all(ready)
+  bind()
   const error = gl.getError()
   if (error) throw Error('Texture initialization failed (' + error + ')')
 
@@ -190,7 +491,6 @@ export async function createRenderer(canvas, progress = () => {}) {
   }
   function prepare(s, region = s.region) {
     return Promise.all([
-      s.field && cached('weather/' + s.id + '.webp?v=3'),
       region && cached('assets/' + region + '.webp?v=2'),
     ])
   }
@@ -249,116 +549,141 @@ export async function createRenderer(canvas, progress = () => {}) {
     }, 165)
     request = { key: area.key, controller, timer }
   }
+  // Draw one prepared view. Photographs, cities, the globe and the flight all end here.
+  function draw(view, opts = {}) {
+    const { width: w, height: h } = canvas
+    view.pixel = (2 * view.lens[1]) / h
+    gl.bindVertexArray(empty)
+    gl.disable(gl.BLEND)
+    bind()
+    prepareClouds(view, opts)
+    // Waves are too small to see from orbit. Their statistics still set the glint.
+    waves(view.height < 60 ? view.time : 0)
+    target(1, [])
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.viewport(0, 0, w, h)
+    const l = use('image')
+    gl.uniform3fv(l.eye, view.eye)
+    gl.uniformMatrix3fv(l.axes, false, view.axes)
+    gl.uniform2f(l.resolution, w, h)
+    gl.uniform2fv(l.lens, view.lens)
+    gl.uniformMatrix3fv(l.response, false, view.response)
+    for (const name of ['rect', 'localRect', 'oldRect']) gl.uniform4fv(l[name], view[name] || [0, 0, 0, 0])
+    const values = {
+      height: view.height,
+      exposure: view.exposure + (opts.exposure ?? 0),
+      seaTime: view.time ?? 0,
+      shift: view.shift,
+      roughness: view.roughness,
+      glint: view.glint * (opts.glint ?? 1),
+      shadows: opts.shadows ?? 1,
+      bank: view.bank ?? 0,
+      detail: view.detail ?? 0,
+      transition: view.transition ?? 1,
+    }
+    for (const [name, value] of Object.entries(values)) gl.uniform1f(l[name], value)
+    triangle()
+    gl.bindVertexArray(null)
+  }
+
+  // The recorded flight supplies its own camera, Sun and film.
+  const landing = frame(descent.camera[0], descent.camera[1], descent.heading)
+  function fly(t, opts = {}) {
+    const view = flight(t, opts.look)
+    const aspect = canvas.width / canvas.height
+    // Match the reference frame. Taller windows see more sky and sea.
+    const half = view.lens * Math.max(1, (16 / 9 / aspect) * 0.8)
+    maps.tile = maps.localMap = maps.oldMap = undefined
+    draw(
+      {
+        ...view,
+        id: 'approach', // The finer of its two patches goes on top.
+        world: landing,
+        haze: view.haze * (opts.haze ?? 1),
+        lens: [half * aspect, half],
+        shift: 0,
+        roughness: 1,
+        glint: 1,
+        bank: 1,
+        time: opts.time ?? t,
+      },
+      opts,
+    )
+    return view
+  }
+
+  // Keep the origin of the maps near the point in view. It moves in long steps, so
+  // small motions reuse the clouds already drawn.
+  let anchor
+  function settle(cam) {
+    const p = footprint(cam)
+    const spot = unit((p.lat * 180) / Math.PI, (p.lon * 180) / Math.PI)
+    const limit = cam[2] > 3000 ? 700 : 1600
+    if (!anchor || Math.acos(clamp(spot[0] * anchor.spot[0] + spot[1] * anchor.spot[1] + spot[2] * anchor.spot[2], -1, 1)) * R > limit)
+      anchor = { spot, world: frame((p.lat * 180) / Math.PI, (p.lon * 180) / Math.PI) }
+    return anchor.world
+  }
   function render(s, cam, opts = {}, region = regionAt(s, cam)) {
     const { width: w, height: h } = canvas
-    const { axes, eye } = pose(cam)
-    const base = pose(s.camera)
-    maps.tile = textures.get('assets/' + region + '.webp?v=2')?.tex
+    const wrap = (tex) => tex && { tex, target: gl.TEXTURE_2D }
+    maps.tile = wrap(textures.get('assets/' + region + '.webp?v=2')?.tex)
     const streamed = opts.explore && loaded && cam[2] < 4000
     const fade = streamed ? clamp((performance.now() - loaded.start) / 510, 0, 1) : 1
     if (fade === 1 && previous) {
       gl.deleteTexture(previous.tex)
       previous = undefined
     }
-    maps.localMap = streamed && loaded.tex
-    maps.oldMap = streamed && previous?.tex
-    maps.field = textures.get('weather/' + s.id + '.webp?v=3')?.tex
+    maps.localMap = wrap(streamed && loaded.tex)
+    maps.oldMap = wrap(streamed && previous?.tex)
     for (const [path, record] of textures) {
       if (textures.size <= 4) break
-      if (record.tex && record.tex !== maps.tile && record.tex !== maps.field) {
+      if (record.tex && record.tex !== maps.tile?.tex) {
         gl.deleteTexture(record.tex)
         textures.delete(path)
       }
     }
-    resizeGrid(w, h)
     const aspect = w / h
-    const sensorWidth = opts.sensor ?? (36 / cam[6]) * Math.max(1, aspect / s.aspect)
-    slots.forEach((name, i) => {
-      gl.activeTexture(gl.TEXTURE0 + i)
-      if (name === 'occlusion') return gl.bindTexture(gl.TEXTURE_2D_ARRAY, maps.occlusion)
-      gl.bindTexture(name === 'turbulence' ? gl.TEXTURE_3D : gl.TEXTURE_2D, maps[name] || maps.oceans)
-    })
-    const apply = ({ program, loc }) => {
-      gl.useProgram(program)
-      gl.uniform3fv(loc.eye, eye)
-      gl.uniform3fv(loc.sun, unit(s.sun[0], s.sun[1] + (opts.sun || 0)))
-      gl.uniformMatrix3fv(loc.axes, false, axes)
-      gl.uniformMatrix3fv(loc.anchorAxes, false, base.axes)
-      gl.uniform3fv(loc.anchor, base.eye)
-      gl.uniform2f(loc.frame, s.camera[6] / 36, (-s.aspect * s.camera[6]) / 36)
-      gl.uniform2f(loc.resolution, w, h)
-      gl.uniform2f(loc.sensor, sensorWidth, sensorWidth / aspect)
-      gl.uniform2f(loc.offset, 0, opts.offset || 0)
-      const depth = opts.depth ?? 1
-      gl.uniform4fv(loc.weather, [s.weather[0], s.weather[1] * depth, s.weather[2] * depth, s.weather[3]])
-      gl.uniform4fv(loc.rect, bounds[region] || [0, 0, 1, 1])
-      const windowOf = (image) =>
-        streamed && image ? [image.x, image.y, image.tiles, image.size] : [0, 0, 0, 0]
-      gl.uniform4fv(loc.localRect, windowOf(loaded))
-      gl.uniform4fv(loc.oldRect, windowOf(previous))
-      gl.uniform1f(loc.transition, fade * fade * (3 - 2 * fade))
-      let detail = 0
-      if (maps.tile) {
-        const [w, b, e, n] = bounds[region]
-        const center = footprint(cam)
-        const dx = Math.abs(((center.lon * 180) / Math.PI - w) / (e - w) - 0.5)
-        const dy = Math.abs(((center.lat * 180) / Math.PI - b) / (n - b) - 0.5)
-        detail = clamp((1.1 - Math.max(dx, dy)) / 0.6, 0, 1)
-      }
-      const [ev, air, width, spec, sat] = s.film
-      const distance = clamp((cam[2] - 480) / 4000, 0, 1)
-      gl.uniform3fv(
-        loc.balance,
-        s.response.slice(0, 3).map((v) => v * (1 - distance) + distance),
-      )
-      gl.uniform1f(loc.contrast, s.response[3] * (1 - distance) + distance)
-      const params = {
-        controls: maps.field ? (opts.guidance ?? 1) : 0,
+    const sensor = opts.sensor ?? (36 / cam[6]) * Math.max(1, aspect / s.aspect)
+    const world = settle(cam)
+    const windowOf = (image) => (streamed && image ? [image.x, image.y, image.tiles, image.size] : [0, 0, 0, 0])
+    let detail = 0
+    if (maps.tile) {
+      const [west, south, east, north] = bounds[region]
+      const center = footprint(cam)
+      const dx = Math.abs(((center.lon * 180) / Math.PI - west) / (east - west) - 0.5)
+      const dy = Math.abs(((center.lat * 180) / Math.PI - south) / (north - south) - 0.5)
+      detail = clamp((1.1 - Math.max(dx, dy)) / 0.6, 0, 1)
+    }
+    // Far from a photograph's own camera, return to the neutral film of the globe.
+    const [exposure, haze, roughness, glint] = s.film
+    const away = clamp((cam[2] - 480) / 4000, 0, 1)
+    const mix = (a, b) => a + (b - a) * away
+    draw(
+      {
+        ...localView(cam, world),
+        id: s.id,
+        world,
+        sun: toLocal(world, unit(s.sun[0], s.sun[1] + (opts.sun || 0))),
+        height: cam[2],
+        haze: mix(haze, neutral.film[1]) * (opts.haze ?? 1),
+        exposure: mix(exposure, neutral.film[0]),
+        response: s.response.map((v, i) => mix(v, neutral.response[i])),
+        roughness: mix(roughness, neutral.film[2]),
+        glint: mix(glint, neutral.film[3]),
+        lens: [sensor / 2, sensor / 2 / aspect],
+        shift: 2 * (opts.offset || 0),
         detail,
-        altitude: cam[2],
-        depth,
-        exposure: (opts.exposure ?? 0) + ev * (1 - distance),
-        haze: air * (opts.haze ?? 1),
-        amount: opts.clouds ?? 1,
-        glint: spec * (opts.glint ?? 1),
-        roughness: width,
-        saturation: sat,
-        reach: opts.shadows ?? 1,
-        wind: opts.wind ?? 0,
-      }
-      for (const [name, value] of Object.entries(params)) gl.uniform1f(loc[name], value)
-      gl.uniform1f(loc.stride, grid.stride)
-    }
-    // The distant shell has no volumetric shadows to share.
-    const shadows = cam[2] < 4000 && (opts.clouds ?? 1) > 0 && (opts.shadows ?? 1) > 0
-    if (shadows) {
-      const active = gl.TEXTURE0 + slots.indexOf('occlusion')
-      gl.activeTexture(active)
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, null)
-      apply(shade)
-      gl.bindFramebuffer(gl.FRAMEBUFFER, grid.fbo)
-      gl.viewport(0, 0, grid.w, grid.h)
-      const pixel = (sensorWidth / w) * cam[2]
-      const passes = pixel < 0.12 ? 2 : 1
-      for (let pass = 0; pass < passes; pass++) {
-        for (let i = 0; i < 8; i++)
-          gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, maps.occlusion, 0, pass * 8 + i)
-        gl.drawBuffers(Array.from({ length: 8 }, (_, i) => gl.COLOR_ATTACHMENT0 + i))
-        gl.uniform1f(shade.loc.firstSlice, pass * 32)
-        gl.drawArrays(gl.TRIANGLES, 0, 3)
-      }
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-      gl.activeTexture(active)
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, maps.occlusion)
-    }
-    apply(beauty)
-    if (!shadows) gl.uniform1f(beauty.loc.stride, 0)
-    gl.viewport(0, 0, w, h)
-    gl.drawArrays(gl.TRIANGLES, 0, 3)
+        rect: bounds[region] || [0, 0, 1, 1],
+        localRect: windowOf(loaded),
+        oldRect: windowOf(previous),
+        transition: fade * fade * (3 - 2 * fade),
+      },
+      opts,
+    )
     return fade < 1
   }
   const debug = gl.getExtension('WEBGL_debug_renderer_info')
   const software =
     debug && /swiftshader|llvmpipe|software/i.test(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL))
-  return { gl, render, prepare, regionAt, stream, software }
+  return { gl, render, fly, prepare, regionAt, stream, software }
 }
