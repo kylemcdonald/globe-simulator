@@ -1,0 +1,10 @@
+h5py
+numpy
+opencv-python-headless
+pillow
+playwright
+pyproj
+rasterio
+requests
+scipy
+torch
