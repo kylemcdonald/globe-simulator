@@ -17,6 +17,7 @@ import { createRenderer } from './renderer.js'
 import { lookAt } from './camera.js'
 const canvas=document.querySelector('canvas')
 const engine=await createRenderer(canvas)
+await engine.prepare(scenes[0])
 canvas.width=768
 canvas.height=512
 // A fixed exposure leaves only the clouds to change.

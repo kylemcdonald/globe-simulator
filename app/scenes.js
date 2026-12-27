@@ -156,6 +156,7 @@ export const scenes = presets.map(
 export const descent = {
   id: 0,
   flight: true,
+  utc: '2025-03-10T20:00:00Z',
   thumb: 'descent',
   title: 'Descent',
   camera: [-9.4, -151.6, 487, 67.2, 0, 0, 24.4],

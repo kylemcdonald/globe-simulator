@@ -16,6 +16,7 @@ const TOP = 14.2
 // Exposure in stops for sunlit cloud. Aerosol density, the same everywhere.
 const DAYLIGHT = -2.5
 const HAZE = 0.6
+const hourOf = (utc) => Math.round(Date.parse(utc) / 3600000)
 const image2D = ['transMap', 'bounceMap', 'wave0', 'wave1', 'wave2', 'landMap', 'oceans', 'normals', 'tile', 'localMap', 'oldMap']
 // The first sixteen are used by the image pass, the rest only by preparation.
 const slots = ['fieldMap', 'shadeMap', 'peakMap', 'noiseMap', 'veilMap', ...image2D]
@@ -124,8 +125,40 @@ export async function createRenderer(canvas, progress = () => {}) {
   asset('landMap', upload('assets/earth.jpg', false, true, 'landMap'))
   asset('oceans', upload('assets/water.png', true, true, 'oceans'))
   asset('normals', upload('assets/relief.jpg', false, true, 'normals'))
-  for (const name of ['cover', 'low', 'deep', 'wind']) asset(name + 'Map', upload('controls/' + name + '.webp', false, true, name + 'Map'))
   asset('cirrusMap', upload('controls/cirrus.webp', true, false, 'cirrusMap'))
+
+  // One set of fields for the whole Earth at each UTC hour. Keep the flight's
+  // hour resident so fly() can start synchronously, including from free flight.
+  const analyses = new Map()
+  const initial = hourOf(descent.utc)
+  let active = initial
+  function analysis(hour) {
+    if (analyses.has(hour)) return analyses.get(hour).pending
+    const directory = new Date(hour * 3600000).toISOString().slice(0, 13).replace(/\D/g, '')
+    const record = {}
+    analyses.set(hour, record)
+    record.pending = Promise.all(['cover', 'low', 'deep', 'wind'].map(async (name) => {
+      const slot = name + 'Map'
+      const tex = await upload('controls/' + directory + '/' + name + '.webp', false, true, slot)
+      return [slot, { tex, target: gl.TEXTURE_2D }]
+    })).then((entries) => { record.fields = Object.fromEntries(entries) })
+    return record.pending
+  }
+  function useWeather(hour) {
+    // Keep the previous weather through a flight until all four maps are ready.
+    if (analyses.get(hour)?.fields) active = hour
+    const record = analyses.get(active)
+    Object.assign(maps, record.fields)
+    analyses.delete(active)
+    analyses.set(active, record)
+    for (const [key, old] of analyses) {
+      if (analyses.size <= 3) break
+      if (!old.fields || key === initial || key === active) continue
+      for (const map of Object.values(old.fields)) gl.deleteTexture(map.tex)
+      analyses.delete(key)
+    }
+  }
+  ready.push(analysis(initial).then(() => progress('weather')))
 
   const [common, frag] = await Promise.all(['earth.glsl', 'earth.frag'].map((f) => get(f).then((r) => r.text())))
   const head = '#version 300 es\n' + common + '\n'
@@ -221,6 +254,7 @@ void main(){
   const fbo = gl.createFramebuffer()
   const empty = gl.createVertexArray()
   const windows = SIZES.map((size) => [1e9, 1e9, size, size / FIELD])
+  const hours = SIZES.map(() => undefined)
   const older = windows.map((w) => w.slice())
   const layers = SIZES.map((_, i) => i),
     oldLayers = SIZES.map(() => -1),
@@ -457,7 +491,8 @@ void main(){
       if (box[0] > 1e8) return
       const half = size * 0.485
       const inside = box[0] > w[0] - half && box[2] < w[0] + half && box[1] > w[1] - half && box[3] < w[1] + half
-      if (inside) return
+      // A change of weather uses the same map dissolve as a change of scale.
+      if (inside && hours[level] === active) return
       if (live) {
         if (moved.length || !spare.length || fades[level] < 1) {
           waiting = true
@@ -477,6 +512,7 @@ void main(){
       const snap = (size / FIELD) * 32
       w[0] = Math.round((box[0] + box[2]) / 2 / snap) * snap
       w[1] = Math.round((box[1] + box[3]) / 2 / snap) * snap
+      hours[level] = active
       grow(level)
       moved.push(level)
     })
@@ -523,6 +559,7 @@ void main(){
   }
   function prepare(s, region = s.region) {
     return Promise.all([
+      analysis(hourOf(s.utc ?? descent.utc)),
       region && cached('assets/' + region + '.webp?v=2'),
     ])
   }
@@ -721,6 +758,7 @@ void main(){
     return [Math.asin(s[1]) / rad, Math.atan2(s[0], s[2]) / rad]
   }
   function fly(t, opts = {}) {
+    useWeather(initial)
     const view = flight(t, opts.look)
     const aspect = canvas.width / canvas.height
     // Match the reference frame. Taller windows see more sky and sea.
@@ -809,6 +847,7 @@ void main(){
     return anchor.world
   }
   function render(s, cam, opts = {}, region = regionAt(s, cam)) {
+    useWeather(hourOf(s.utc ?? descent.utc))
     const { width: w, height: h } = canvas
     const wrap = (tex) => tex && { tex, target: gl.TEXTURE_2D }
     maps.tile = wrap(textures.get('assets/' + region + '.webp?v=2')?.tex)

@@ -117,8 +117,10 @@ def fetch(when="20250310", cycle="18", hour=2):
 
     with ThreadPoolExecutor(8) as pool:
         out = dict(pool.map(load, jobs))
-    np.savez_compressed(path, **{k: np.float16(v) if abs(np.nanmax(v)) < 1e4 and np.nanmax(v) > 1 else v for k, v in out.items()})
-    return out
+    packed = {k: np.float16(v) if 1 < np.nanmax(v) < 1e4 else v for k, v in out.items()}
+    np.savez_compressed(path, **packed)
+    # Use the same precision on a fresh download as on subsequent builds.
+    return {k: np.float32(v) for k, v in packed.items()}
 
 
 if __name__ == "__main__":
