@@ -202,6 +202,16 @@ export const scenes = presets.map(
   }),
 )
 
+// The flight has its own renderer and path. See flight.js.
+export const descent = {
+  id: 0,
+  flight: true,
+  thumb: 'descent',
+  title: 'Descent',
+  camera: [0, 0, 487, 67.2, 0, 0, 24.4],
+  aspect: 16 / 9,
+}
+
 export const rad = Math.PI / 180
 export const R = 6371
 export const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x))

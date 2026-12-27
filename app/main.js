@@ -1,4 +1,4 @@
-import { scenes, clamp } from './scenes.js'
+import { scenes, descent, clamp } from './scenes.js'
 import { createRenderer } from './renderer.js'
 import { Camera } from './camera.js'
 import { places } from './places.js'
@@ -9,11 +9,15 @@ const canvas = document.querySelector('canvas')
 const page = document.body
 const strip = $('strip')
 const link = new URLSearchParams(location.search)
-const start = Math.max(
-  0,
-  scenes.findIndex((s) => s.id === Number(link.get('frame'))),
-)
-const initialCity = !link.has('frame') && places.find((place) => place.city === link.get('city'))
+const views = [...scenes, descent]
+const linkedFlight = link.get('view') === 'descent'
+const start = linkedFlight
+  ? views.indexOf(descent)
+  : Math.max(
+      0,
+      scenes.findIndex((s) => s.id === Number(link.get('frame'))),
+    )
+const initialCity = !link.has('frame') && !linkedFlight && places.find((place) => place.city === link.get('city'))
 for (const place of places) $('places').add(new Option(place.title, place.city))
 $('places').onchange = () => {
   const place = places.find((item) => item.city === $('places').value)
@@ -27,16 +31,18 @@ const date = new Intl.DateTimeFormat('en-US', {
   year: 'numeric',
   timeZone: 'UTC',
 })
-const buttons = scenes.map((s, i) => {
+const buttons = views.map((s, i) => {
   const el = document.createElement('button')
   el.title = el.ariaLabel = s.id ? s.title + ' · ISS072-E-' + s.id : s.title
-  el.innerHTML = '<img alt="" draggable="false" src="thumbs/' + s.id + '.jpg">'
+  el.innerHTML = '<img alt="" draggable="false" src="thumbs/' + (s.thumb || s.id) + '.jpg">'
   el.onclick = () => select(i)
   strip.append(el)
   return el
 })
 let engine,
-  scene = scenes[start],
+  boarding,
+  flight,
+  scene = views[start],
   index = start,
   camera = new Camera(scene)
 let playing = false,
@@ -46,14 +52,20 @@ let playing = false,
   redraw = false,
   loadingRegion = ''
 let opts = {}
+// The flight uses elapsed as its position in time. Scrolling moves a goal along it.
+let goal = 0,
+  look = [0, 0],
+  tour = true
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
 const touch = new Map()
 const initialPlay =
   link.get('demo') === '1' ||
   (!initialCity &&
     !link.has('frame') &&
     link.get('demo') !== '0' &&
-    !matchMedia('(prefers-reduced-motion: reduce)').matches)
+    !calm)
 const controls = [
+  ['moment', 'Flight time', 0, 25.98, 0.01, 0, ' s'],
   ['sun', 'Sun longitude offset', -180, 180, 1, 0, '°'],
   ['clouds', 'Cloud amount', 0, 1.65, 0.01, 1, '%'],
   ['depth', 'Cloud depth', 0.3, 1.6, 0.01, 1, '%'],
@@ -84,7 +96,8 @@ for (const [key, name, min, max, step, value, unit] of controls) {
   $(key).oninput = () => {
     pauseForInput()
     const v = Number($(key).value)
-    if (key === 'tilt') camera.at[3] = v
+    if (key === 'moment') goal = elapsed = v * 1000
+    else if (key === 'tilt') camera.at[3] = v
     else if (key === 'roll') camera.at[5] = v
     else opts[key] = v
     updateControls()
@@ -93,12 +106,15 @@ for (const [key, name, min, max, step, value, unit] of controls) {
 }
 function updateControls() {
   for (const [key, , , max, , base, unit] of controls) {
-    const v = key === 'tilt' ? camera.at[3] : key === 'roll' ? camera.at[5] : (opts[key] ?? base)
+    const v =
+      key === 'moment' ? Math.min(elapsed / 1000, max) : key === 'tilt' ? camera.at[3] : key === 'roll' ? camera.at[5] : (opts[key] ?? base)
     const el = $(key)
     if (key === 'tilt')
       el.max = Math.min(max, (Math.asin(6371 / (6371 + camera.at[2])) * 180) / Math.PI + 6)
     el.value = v
-    el.closest('.control').hidden = key === 'depth' && camera.at[2] >= 4000
+    el.closest('.control').hidden = scene.flight
+      ? !['moment', 'haze', 'exposure'].includes(key)
+      : key === 'moment' || (key === 'depth' && camera.at[2] >= 4000)
     el.style.setProperty(
       '--track',
       ((v - Number(el.min)) / (Number(el.max) - Number(el.min))) * 100 + '%',
@@ -111,14 +127,17 @@ function updateControls() {
 function updateCaption() {
   const isWhole = !index && !scene.city
   $('places').value = scene.city || ''
-  $('number').textContent = scene.city ? 'Explore' : pad(index) + ' / 13'
-  $('code').textContent = scene.city ? 'City view' : isWhole ? 'Overview' : 'ISS072-E-' + scene.id
+  $('number').textContent = scene.flight ? 'Flight' : scene.city ? 'Explore' : pad(index) + ' / 13'
+  $('code').textContent = scene.flight ? 'Space to sea level' : scene.city ? 'City view' : isWhole ? 'Overview' : 'ISS072-E-' + scene.id
   document.querySelector('h1').textContent = scene.title
-  $('date').hidden = $('compare').hidden = !index
-  $('drag').hidden = $('scroll').hidden = !isWhole
+  $('date').hidden = $('compare').hidden = !scene.id
+  $('drag').hidden = $('scroll').hidden = !isWhole && !scene.flight
+  $('drag').querySelector('span').textContent = scene.flight ? 'Drag to look' : 'Drag to rotate'
+  $('scroll').querySelector('span').textContent = scene.flight ? 'Scroll to travel' : 'Scroll to zoom'
+  document.querySelector('.expedition').textContent = scene.flight ? 'Simulated flight' : 'ISS Expedition 72'
   $('lens').hidden = isWhole
-  $('date').querySelector('span').textContent = date.format(new Date(scene.utc))
-  $('lens').querySelector('span').textContent = scene.lens + ' mm'
+  if (scene.utc) $('date').querySelector('span').textContent = date.format(new Date(scene.utc))
+  $('lens').querySelector('span').textContent = (scene.lens || 24) + ' mm'
   for (const [i, el] of buttons.entries()) {
     if (!scene.city && index === i) el.setAttribute('aria-current', 'true')
     else el.removeAttribute('aria-current')
@@ -129,7 +148,9 @@ function updateCaption() {
     behavior: 'smooth',
   })
   $('frame-info').hidden = !index
-  $('frame-info').innerHTML = !index
+  $('frame-info').innerHTML = scene.flight
+    ? 'The descent is one simulated world seen from 487 km down to 8 m. Its path, weather and sandbar are illustrative, reconstructed from a reference video. They do not depict a real place.'
+    : !index
     ? ''
     : scene.caption +
       ' · <a target="_blank" rel="noreferrer" href="https://eol.jsc.nasa.gov/SearchPhotos/photo.pl?mission=ISS072&amp;roll=E&amp;frame=' +
@@ -150,7 +171,7 @@ function draw(output = false) {
   if (!engine) return
   const w = innerWidth,
     h = innerHeight
-  const region = engine.regionAt(scene, camera.at)
+  const region = !scene.flight && engine.regionAt(scene, camera.at)
   if (region && loadingRegion !== region) {
     loadingRegion = region
     engine
@@ -166,6 +187,17 @@ function draw(output = false) {
     height = Math.round(h * scale)
   if (canvas.width !== width) canvas.width = width
   if (canvas.height !== height) canvas.height = height
+  if (scene.flight) {
+    canvas.style.clipPath = ''
+    const view = flight.render(elapsed / 1000, { ...opts, look })
+    $('position').textContent = 'Open ocean, no fixed location'
+    $('height').querySelector('span').textContent =
+      view.height < 1
+        ? Math.round(view.height * 1000) + ' m'
+        : view.height.toFixed(view.height < 20 ? 1 : 0) + ' km'
+    strip.style.setProperty('--progress', elapsed / duration())
+    return
+  }
   const view = camera.layout(w / h)
   const degrees = (x, positive, negative) =>
     Math.abs(x).toFixed(2) + '° ' + (x < 0 ? negative : positive)
@@ -227,36 +259,69 @@ function setPlaying(value) {
     setCompare(false)
     editor(false)
     lastTime = performance.now()
-    if (elapsed >= duration() - 300) elapsed = 0
+    if (elapsed >= duration() - 300 || (scene.flight && elapsed >= flight.length * 1000)) elapsed = 0
   }
+  goal = elapsed
   icon($('play'), value ? 'pause' : 'play')
-  $('play').querySelector('span').textContent = value ? 'Pause demo' : 'Play demo'
-  $('play').setAttribute('aria-label', value ? 'Pause demo' : 'Play demo')
+  const label = (value ? 'Pause ' : 'Play ') + (scene.flight ? 'descent' : 'demo')
+  $('play').querySelector('span').textContent = label
+  $('play').setAttribute('aria-label', label)
   if (!value) requestDraw()
 }
 function reset() {
   pauseForInput()
   setCompare(false)
   camera = new Camera(scene)
+  if (scene.flight) goal = elapsed = 0
+  look = [0, 0]
   updateControls()
   requestDraw()
 }
 function pauseForInput() {
   if (playing) setPlaying(false)
+  if (scene.flight) return
   elapsed = 0
   strip.style.setProperty('--progress', 0)
+}
+// Build the flight renderer on first use, in the same graphics context.
+async function board() {
+  const get = async (path) => {
+    const response = await fetch(path)
+    if (!response.ok) throw Error('Could not load ' + path)
+    return response
+  }
+  const image = async (path) =>
+    createImageBitmap(await (await get(path)).blob(), {
+      premultiplyAlpha: 'none',
+      colorSpaceConversion: 'none',
+    })
+  const { createDescent } = await import('./descent.js')
+  return createDescent(engine.gl, get, image)
 }
 async function select(i, auto = false, place) {
   if (!engine) return
   if (!auto) pauseForInput()
   const token = ++sequence
   const compare = !$('comparison').hidden
-  const next = (i + scenes.length) % scenes.length
-  const s = place || scenes[next]
+  const next = (i + views.length) % views.length
+  const s = place || views[next]
   elapsed = 0
   try {
-    await engine.prepare(s, engine.regionAt(s, s.camera))
+    if (s.flight) {
+      try {
+        flight = await (boarding ||= board())
+      } catch (error) {
+        // The other views remain available on devices that cannot draw this one.
+        console.error(error)
+        buttons[next].hidden = true
+        if (token === sequence) return select(i < index && i >= 0 ? i - 1 : 0, auto)
+        return
+      }
+    } else await engine.prepare(s, engine.regionAt(s, s.camera))
     if (token !== sequence) return
+    elapsed = goal = 0
+    look = [0, 0]
+    tour = auto
     index = next
     scene = s
     camera = new Camera(scene)
@@ -266,19 +331,31 @@ async function select(i, auto = false, place) {
     updateCaption()
     draw()
     lastTime = performance.now()
+    setPlaying(s.flight && !auto ? !calm : playing)
   } catch (error) {
     fail(error)
   }
 }
 function duration() {
-  return index === 0 ? 15000 : 9500
+  // The final view holds for a moment before the tour moves on.
+  return scene.flight ? flight.length * 1000 + 2600 : index === 0 ? 15000 : 9500
 }
 function animate(time) {
   if (playing && !document.hidden) {
     const dt = clamp(time - lastTime, 0, 150)
     elapsed += dt
     strip.style.setProperty('--progress', elapsed / duration())
-    if (elapsed >= duration()) select(index + 1, true)
+    if (elapsed >= duration()) {
+      if (scene.flight && !tour) {
+        elapsed = flight.length * 1000
+        setPlaying(false)
+      } else select(index + 1, true)
+    } else if (scene.flight) draw()
+  } else if (scene.flight && Math.abs(goal - elapsed) > 1) {
+    // Glide to the scrolled position.
+    elapsed += (goal - elapsed) * (1 - Math.exp(-clamp(time - lastTime, 0, 150) / 110))
+    if (!$('editor').hidden) updateControls()
+    draw()
   }
   lastTime = time
   requestAnimationFrame(animate)
@@ -297,6 +374,7 @@ function clean(value) {
 }
 function togglePlay() {
   if (
+    !scene.flight &&
     !playing &&
     (camera.zoom !== 0 || camera.at.some((x, i) => x !== scene.camera[i]) || Object.keys(opts).length)
   ) {
@@ -307,6 +385,10 @@ function togglePlay() {
 function zoom(delta, x, y) {
   setCompare(false)
   pauseForInput()
+  if (scene.flight) {
+    goal = clamp(goal + delta * 2600, 0, flight.length * 1000)
+    return
+  }
   camera.scale(delta, x, y)
   updateControls()
   requestDraw()
@@ -317,7 +399,7 @@ function pinch() {
 }
 canvas.addEventListener('pointerdown', (e) => {
   if (!$('editor').hidden && innerWidth < 760) editor(false)
-  pauseForInput()
+  if (!scene.flight) pauseForInput()
   canvas.setPointerCapture(e.pointerId)
   touch.set(e.pointerId, { x: e.clientX, y: e.clientY })
 })
@@ -328,6 +410,17 @@ canvas.addEventListener('pointermove', (e) => {
     y = e.clientY
   const before = touch.size === 2 && pinch()
   touch.set(e.pointerId, { x, y })
+  if (scene.flight) {
+    if (before) {
+      const d = pinch()[2]
+      if (d > 0 && before[2] > 0) zoom(Math.log(d / before[2]))
+    } else {
+      const degrees = 45 / innerHeight
+      look = [look[0] - (x - old.x) * degrees, clamp(look[1] - (y - old.y) * degrees, -70, 80)]
+      requestDraw()
+    }
+    return
+  }
   if (before) {
     const [a, b, d] = pinch()
     if (d > 0 && before[2] > 0) camera.scale(Math.log(d / before[2]), a, b)
@@ -383,7 +476,7 @@ $('save').onclick = () => {
   canvas.toBlob((blob) => {
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)
-    a.download = 'orbital-' + (scene.city || scene.id || 'earth') + '.png'
+    a.download = 'orbital-' + (scene.city || scene.thumb || scene.id || 'earth') + '.png'
     a.click()
     setTimeout(() => URL.revokeObjectURL(a.href), 10000)
     requestDraw()
@@ -429,7 +522,7 @@ document.addEventListener('keydown', (e) => {
     r: reset,
     0: () => select(0),
     d: () => {
-      if (index) {
+      if (scene.id) {
         if ($('comparison').hidden) setCompare(true)
         $('difference').click()
       }
@@ -463,7 +556,11 @@ try {
   await select(start, true, initialPlay ? null : initialCity)
   if ($('loader').querySelector('progress').hidden)
     throw Error($('loader').querySelector('span').textContent)
-  setPlaying(initialPlay)
+  if (linkedFlight) {
+    tour = false
+    goal = elapsed = clamp(Number(link.get('t')) || 0, 0, 25.98) * 1000
+  }
+  setPlaying(linkedFlight ? !calm && !link.has('t') && link.get('demo') !== '0' : initialPlay)
   $('loader').hidden = true
   page.classList.remove('loading')
   requestAnimationFrame(animate)

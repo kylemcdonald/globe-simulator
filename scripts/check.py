@@ -16,7 +16,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 
 def interactions(page):
     page.wait_for_selector("body:not(.loading)", timeout=60000)
-    assert page.locator("#strip button").count() == 14
+    assert page.locator("#strip button").count() == 15
     page.keyboard.press("0")
     page.wait_for_timeout(220)
     before = page.locator("canvas").screenshot()
@@ -48,6 +48,33 @@ def interactions(page):
     page.keyboard.press("Escape")
     page.click("#play")
     assert page.locator("#play").get_attribute("aria-label") == "Pause demo"
+    descent(page)
+
+
+def descent(page):
+    """Fly, scrub and look around, then confirm that the photo views still draw."""
+    page.click("#strip button:last-child")
+    page.wait_for_selector("#strip button:last-child[aria-current]", timeout=60000)
+    height = page.locator("#height")
+    page.wait_for_function("parseFloat(document.querySelector('#height').innerText) < 480")
+    page.mouse.move(600, 300)
+    page.mouse.wheel(0, 3000)
+    page.wait_for_function("document.querySelector('#height').innerText.trim() === '487 km'")
+    assert page.locator("#play").get_attribute("aria-label") == "Play descent"
+    for _ in range(24):
+        page.mouse.wheel(0, -3000)
+    page.wait_for_function("document.querySelector('#height').innerText.trim() === '8 m'")
+    before = page.locator("canvas").screenshot()
+    page.mouse.down()
+    page.mouse.move(420, 280, steps=4)
+    page.mouse.up()
+    page.wait_for_timeout(250)
+    assert before != page.locator("canvas").screenshot()
+    assert page.locator("#compare").is_hidden(), height.inner_text()
+    page.keyboard.press("ArrowRight")
+    page.wait_for_selector("#strip button:first-child[aria-current]")
+    page.wait_for_timeout(250)
+    assert np.std(cv2.imdecode(np.frombuffer(page.locator("canvas").screenshot(), np.uint8), 1)) > 5
 
 
 def rgb(path):

@@ -1,6 +1,6 @@
 # Orbital
 
-An interactive WebGL 2 Earth with thirteen ISS Expedition 72 camera studies. The first view shows the whole planet. The automatic tour cuts to each fitted view and then loops. The planet, atmosphere, glint and cloud shadows are drawn by the same fragment shader throughout.
+An interactive WebGL 2 Earth with thirteen ISS Expedition 72 camera studies. The first view shows the whole planet. The automatic tour cuts to each fitted view and then loops. The planet, atmosphere, glint and cloud shadows in these views are drawn by the same fragment shader. The last view, **Descent**, is a separate 26-second flight from 487 km to 8 m above the sea.
 
 ## Run
 
@@ -16,6 +16,8 @@ The server listens on all IPv4 interfaces and has no authentication. Keep it on 
 
 Use `?demo=0` for a paused overview or `?frame=742575` to open a particular ISS frame. The demo observes reduced motion preferences. Append `?demo=1` to explicitly start playback.
 
+Use `?view=descent` to open the flight, or `?view=descent&t=13` to pause it 13 seconds in.
+
 Open **Adjust → Explore a city** for fourteen independent 420 km views. Direct links use the city key, such as `?city=rome`, `?city=new-york`, `?city=tokyo` or `?city=cape-town`. The complete list is in `app/places.js`. The camera centers each city with illustrative daylight and cloud cover. The initial maps are bundled, so the city menu also works offline. Starting the demo from a city returns to the whole Earth.
 
 ## Controls
@@ -30,6 +32,8 @@ Open **Adjust → Explore a city** for fourteen independent 420 km views. Direct
 | C | Reset to the fitted viewpoint and compare with the astronaut photo |
 | D | Toggle the absolute RGB difference. Darker areas match more closely |
 | S | Adjust the Sun, clouds, haze, ocean glint, exposure, tilt and roll |
+| Descent: wheel, pinch, + or − | Travel forward or back along the flight |
+| Descent: drag | Look around |
 | H or F | Hide the interface or toggle full screen |
 | Adjust → Save render | Export the simulation as a PNG without interface elements or reference imagery |
 
@@ -44,6 +48,19 @@ The settings panel shows the camera subpoint. The center of an oblique photograp
 - Dragging, zooming and holding the camera still all use the same render path and resolution cap. The ray spacing changes continuously with the projected area of a pixel. Low cloud gets more samples than clear air. Between 980 and 4,000 km, radiance, transmission and shadows blend into a distant cloud shell. Very deep zoom and low sunlight can take longer to render, particularly on integrated and software graphics.
 - `scripts/weather.py` derives scalar weather controls from ten NASA binary masks, local brightness structure and neighborhood statistics. Two more low-light views use contrast estimates. Namibia uses the global field. The control maps project from fixed camera coordinates onto the spherical layer, so camera movement leaves the weather in place. At the edge of the measured area a gradually widening neighborhood supplies moisture for new procedural clouds. The reference RGB images are only displayed in the comparison interface and filmstrip. The cloud fit is partly constrained by the same images used to judge it.
 - `scripts/terrain.py` assembles eight regional mosaics with water occurrence in the alpha channel. `scripts/cities.py` prepares the fourteen urban footprints. `app/tiles.js` can fetch finer cloudless imagery and water tiles in Web Mercator, including within the bundled regions. A new mosaic fades in over the last georeferenced image. At zoom level 14 the mask comes from the level 13 parent tile. It sends tile coordinates to EOX and Google Cloud Storage without credentials or referrer. Coverage, detail and imagery dates vary by region. Historical solar and orbital records inform the ISS presets. The terrain composites and weather are approximations.
+
+- Sunlight for the clouds, air and ground is computed once per 4 × 4 pixel block and interval of the view ray, in up to sixteen RGBA8 layers, then shared by the rays in the image pass. Rays near the limb and the top of the cloud layer still trace their own. Conservative bounds skip density samples that must be empty.
+
+## Descent
+
+The flight is one deterministic world at true scale. A cloud that spans a pixel or two in the first frame is the same object that fills the left side at 13 seconds. There are no cuts, image layers or swapped models.
+
+- `app/flight.js` holds the path, the Sun, and about 118,000 cloud domes, anvils and ice sheets. Camera and tower positions were triangulated from tracked features in a reference video. `app/assets/descent.png` is a coverage map with 6 km cells, reprojected from its frames.
+- `app/descent-passes.js` draws the full list into five nested height maps, 16 to 4,096 km wide, that follow the viewer. It also builds shadow heights, sunlight and scattering tables, and three wave patches. `app/descent.frag` traces the height maps as volumes with billows that refine as a pixel's footprint shrinks. Waves too small to resolve become surface roughness, which forms the glitter path.
+- The lighting is an approximation. Aerosol density, exposure and a linear color response follow the reference along the path. Below 17 km the shadows of distant cloud banks are shortened, to 44 km at 8 km altitude, to imitate haze filling them. Cloud shapes are procedural and do not copy the reference cloud for cloud. The weather and the sandbar are illustrative and do not depict a real place.
+- The renderer needs floating-point render targets. The view is removed from the strip on devices without them.
+
+`python scripts/descent.py "$SIMULATOR_URL" --reference video.mp4` renders each second beside the reference in `data/descent/` and fails if any step changes at least twice as much as its neighbors. Add `--timing` to measure frame times instead.
 
 ## Camera fitting
 
