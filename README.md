@@ -45,17 +45,19 @@ The settings panel shows the camera subpoint. The center of an oblique photograp
 
 ## Rendering
 
-Every view, from the whole globe to the water line, uses the same passes, the same cloud generator and the same control maps. A view adds only a camera and a Sun position.
+Every view, from the whole globe to the water line, uses the same cloud generator, light transport and camera response. A view supplies a camera, a Sun position and a UTC time.
 
 ### Cloud control maps
 
 No cloud is stored as a picture or a list, and no place has rules of its own. The maps in `app/controls/` describe the air over the whole Earth, and shaders grow the kinds of cloud that such air supports.
 
-The air is one real moment: the NOAA GFS analysis for 10 March 2025, 20 UTC, when two of the photographs were taken. `scripts/analysis.py` fetches it and `scripts/controls.py` turns it into four maps with one set of formulas.
+The renderer rounds UTC to the nearest hour and loads four global maps from `app/controls/YYYYMMDDHH/`. The timestamp stays fixed while you explore. The cities share the overview's time. Descent retains the original 10 March 2025, 20 UTC weather. The viewer loads maps on demand and keeps the flight's hour resident.
+
+`scripts/analysis.py` fetches archived NOAA GFS forecasts. `scripts/controls.py` takes a lead of one to six hours from the preceding forecast cycle so that time-averaged fields are available. It uses the same formulas everywhere.
 
 | Map | Channels |
 |---|---|
-| `cover.webp` | Low cloud, middle cloud, ice cloud, convective vigor |
+| `cover.webp` | Middle cloud, low cloud, ice cloud, convective vigor |
 | `low.webp` | Top and base of low cloud, sheet or heaps, closed or open cells |
 | `deep.webp` | Base and depth of middle cloud, top of deep convection, cloud streets |
 | `wind.webp` | Wind near the ground and near the tropopause |
@@ -70,7 +72,7 @@ The air is one real moment: the NOAA GFS analysis for 10 March 2025, 20 UTC, whe
 | Altocumulus and altostratus | Moist middle layers, free of the ground, rippled by shear and by mountains | Ahead of fronts, in the lee of ranges |
 | Cirrus, cirrostratus and cirrocumulus | Ice near the tropopause, drawn out by the wind there | Jet streams, outflow of storms |
 
-- The formulas are plausible simplifications, not a cloud model. The analysis resolves about 13 km, so single clouds are invented and their setting is not. Clouds in a view differ from those in its photograph, most of which were taken on other days.
+- The finest weather fields resolve about 13 km. They give the setting for clouds. The renderer estimates individual clouds and the gaps between them, so those features can differ from the photographs.
 - Seen from afar, clouds are the average of the ones that appear up close. The same moisture and noise define both, and each level replaces the noise it cannot resolve with its expected cover and height.
 - `cirrus.webp` is an atlas of sixteen simulated trails of falling ice: hooks, plumes, veils and tangles. `scripts/cirrus.py` makes it by dropping crystals through sheared, turbulent wind. The renderer scatters single trails at three sizes, turned along the wind, so no repeating stripes form.
 
@@ -78,12 +80,13 @@ The reference RGB images appear only in the comparison interface and filmstrip.
 
 ### Exposure
 
-The camera meters each view from a 64 × 40 image of its light and eases toward the exposure that keeps bright cloud just below white. Dusk stays darker than noon. All views share one film response, so nothing is tuned to a photograph.
+The camera meters diffuse light from a 64 × 40 image and accounts for direct sunlight separately, using the visible solar disk and the angular field of the lens. This keeps the exposure stable as the Sun crosses the spaces between meter samples. Exposure eases toward a value that keeps bright cloud just below white. Dusk stays darker than noon. All views share one film response.
 
 ### Passes
 
-- `app/passes.js` prepares six nested maps, 24 to 24,576 km wide, around the area in view. Noise at several scales competes for the painted moisture, with a threshold calibrated so that the area of cloud equals the cover. Up close, separate rising heads replace the continuous surface. Positions are hashed from cells in space, so a cloud keeps its place at every zoom. Further passes build shadows, scattering tables and waves. Floating clouds such as anvils cast detached shadows, separate from those of clouds that stand on their base. They run again only when the view leaves a map or the Sun moves. A map that moves is built in a spare layer, at most one per frame, and dissolves in over half a second.
-- `app/earth.frag` traces the height maps as volumes, skipping air that the maps know to be clear, with billows that refine as a pixel's footprint shrinks. Light scatters through each cloud in four orders, so shaded sides stay soft. Clouds too small to draw become one translucent layer with the same mean cover, which is far cheaper. The two blend across a range of scales. It integrates Rayleigh and aerosol scattering, ozone absorption, cloud shadows in the air, and water with resolved waves near the viewer and statistical roughness beyond.
+- `app/passes.js` prepares six nested maps, 24 to 24,576 km wide, around the area in view. Wind stretches patterns of moisture along its path. In open cells, descending air clears the centers and rising air forms cloudy walls. A threshold distributes the available cover across several scales. Up close, separate rising heads replace the continuous surface. Positions are hashed from cells in space, so a cloud keeps its place at every zoom. Further passes build shadows, scattering tables and waves. Floating clouds such as anvils cast detached shadows. As the camera moves or the weather changes, a spare layer lets the new detail dissolve in over about half a second.
+- `app/earth.frag` traces nearby clouds as volumes, skipping clear air and resolving individual billows. At longer distances it integrates the length of the ray inside each cloud layer and shades the result at the opacity-weighted depth. This retains thin sheets between samples. Clouds smaller than a pixel become a translucent layer with the same mean cover. The three representations blend continuously.
+- The atmosphere includes Rayleigh scattering, aerosols at several heights, ozone absorption and cloud shadows. The ocean resolves waves near the viewer. Farther away, the variance of the wave slopes depends on low-level wind and the fraction of surrounding water. Shallow water and suspended sediment affect the color reflected from below the surface.
 - `app/earth.glsl` holds the shared geometry in a local frame, accurate from millimeters to thousands of kilometers. `app/renderer.js` runs the passes.
 - `app/travel.js` plans the flights between views: a great circle that rises on long trips, with lens, orientation and Sun carried along.
 - `app/camera.js`, `app/grab.js` and `app/scenes.js` hold lens projection, interaction and calibrated presets, in km on a sphere of radius 6,371 km. The land is textured with relief shading and has no displaced terrain. Lens stars and window reflections are not modeled.
@@ -123,7 +126,7 @@ The location for [ISS072-E-617674](https://eol.jsc.nasa.gov/SearchPhotos/photo.p
 
 ## Reproduce the checks
 
-The optional Python tools run from the repository root. Their cache and test images go in the ignored `data/` directory. Allow about a gigabyte for intermediate files if rebuilding assets.
+The optional Python tools run from the repository root. Their cache and test images go in the ignored `data/` directory. Allow about 3.2 GB for the full weather cache, plus space for imagery and renders.
 
 ```sh
 python3 -m venv .venv
@@ -134,9 +137,12 @@ python scripts/calibrate.py
 python scripts/check.py "$SIMULATOR_URL"
 python scripts/survey.py "$SIMULATOR_URL"
 python scripts/zoom.py "$SIMULATOR_URL"
+python scripts/benchmark.py "$SIMULATOR_URL"
 ```
 
 Set `SIMULATOR_URL` to the root URL of the running server. Use `--browser` with an existing Chromium executable and `--vulkan` for a compatible hardware-accelerated Linux setup.
+
+The [frame-rate and photo comparisons](RESULTS.md) cover all 29 scenes. The benchmark times completed WebGL frames at 1920 × 1080 with moving cameras and live exposure. It reads back one pixel to wait for the GPU and excludes display refresh, loading and image export. `data/benchmark.csv` includes throughput, median and 95th-percentile frame time, and the graphics device. Use `--only "South Pacific" Descent` to time selected views or `--size 2560 1440` for another resolution.
 
 Calibration uses contrast-normalized RootSIFT matches, robust homography inlier selection, then a spherical camera fit along an SGP4 trajectory. Four landmark-rich frames support this check. Eight horizon fits use a robust loss against an elevated blue limb. These diagnostics do not overwrite the tuned cameras.
 
@@ -146,7 +152,7 @@ The zoom check flies from 12,000 km to 6 km in two places. It fails if new detai
 
 The survey verifies that a grabbed point stays under the pointer, solar occlusion at three heights and continuity across 1,350 km over Italy, Cuba and Angola. It renders all thirteen wider views, all cities and 24 locations sampled uniformly over the sphere. Images and camera coordinates go to `data/survey/`. Use `--seed` and `--samples` for another set and `--tiles` to test live terrain requests at the random locations.
 
-To regenerate the maps, run `scripts/terrain.py`, `scripts/cirrus.py` and `scripts/controls.py`. The last one downloads the analysis on its first run. `scripts/photos.py` makes the display copies of the photographs. The raw source files remain in `data/cache/`. Use `python scripts/cities.py "$SIMULATOR_URL"` to regenerate city maps from the same tile path as the viewer. Add `--only rome tokyo` to rebuild individual cities. The world thumbnail is a crop of the overview render.
+To regenerate the maps, run `scripts/terrain.py`, `scripts/cirrus.py` and `scripts/controls.py`. The last one reads the times in `app/scenes.js` and downloads missing weather fields. Use `--hour 2025031020` to rebuild a single UTC hour. `scripts/photos.py` makes the display copies of the photographs. The raw source files remain in `data/cache/`. Use `python scripts/cities.py "$SIMULATOR_URL"` to regenerate city maps from the same tile path as the viewer. Add `--only rome tokyo` to rebuild individual cities. The world thumbnail is a crop of the overview render.
 
 ## Sources and credits
 
