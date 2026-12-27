@@ -22,7 +22,7 @@ Use `?demo=0` for a paused overview or `?frame=742575` to open a particular ISS 
 |---|---|
 | Drag | Rotate Earth under the pointer |
 | Wheel, pinch, + or − | Zoom between the distant globe and a telephoto view |
-| Shift-drag or secondary drag | Aim the camera |
+| Shift-drag or secondary drag | Orbit and tilt around the point at screen center |
 | Space, left or right arrow | Toggle playback or switch views |
 | 0 or R | Return to the globe or restore the current camera |
 | C | Reset to the fitted viewpoint and compare with the astronaut photo |

@@ -342,7 +342,7 @@ canvas.addEventListener('pointermove', (e) => {
     const [a, b, d] = pinch()
     if (d > 0 && before[2] > 0) camera.scale(Math.log(d / before[2]), a, b)
     camera.drag(before[0], before[1], a, b)
-  } else if (e.shiftKey || e.buttons === 2) camera.aim(x - old.x, y - old.y)
+  } else if (e.shiftKey || e.buttons === 2) camera.orbit(x - old.x, y - old.y)
   else camera.drag(old.x, old.y, x, y)
   updateControls()
   requestDraw()

@@ -305,7 +305,7 @@ vec3 distantCloud(vec3 p,vec3 rd,float footprint){
           +lightColor(mu,5.)*(.34+1.15*max(mu,0.))*shape);
 }
 
-vec3 space(vec3 rd,float viewHeight){
+vec3 space(vec3 rd,float viewHeight,float visibility){
   float sep=length(rd-sun);
   float stars=0.;
   if(altitude>1200.){
@@ -313,12 +313,12 @@ vec3 space(vec3 rd,float viewHeight){
     vec2 cell=floor(pos);
     vec2 delta=fract(pos)-.17-.66*vec2(hash(cell+1.2),hash(cell+2.3));
     float seed=hash(cell);
-    stars=smoothstep(.977,1.,seed)*exp(-dot(delta,delta)*68.);
+    stars=smoothstep(.977,1.,seed)*exp(-dot(delta,delta)*68.)*smoothstep(1200.,2600.,altitude);
   }
   vec3 color=vec3(.000018,.000026,.000056)+stars*vec3(.21,.26,.37);
   float limb=1.-smoothstep(50.,130.,viewHeight);
   float halo=exp(-sep*143.)*.145+exp(-sep*24.)*.006;
-  color+=halo*mix(vec3(.41,.56,1.),vec3(.58,.31,1.),limb);
+  color+=visibility*halo*mix(vec3(.41,.56,1.),vec3(.58,.31,1.),limb);
   color+=vec3(1200.,1200.,1350.)*(1.-smoothstep(.00452,.00484,sep));
   return color;
 }
@@ -330,13 +330,20 @@ vec3 simulate(vec3 rd,float pixel){
   vec2 earth=span(eye,rd,R);
   vec2 atm=span(eye,rd,R+98.);
   float tangent=length(cross(eye,rd))-R;
-  vec3 background=space(rd,tangent);
-  if(atm.y<0.){
-    float a=length(rd-sun);
-    return background+vec3(.8,.77,1.)*(.74*exp(-sq(a/.067))+.096*exp(-sq(a/.11)))*
-          smoothstep(20.,130.,length(cross(eye,sun))-R);
-  }
+  // Angular clearance of the Sun's center from the solid limb. The disk
+  // itself is clipped per ray. Fade its scattered halo over one diameter.
+  float range=length(eye);
+  float clearance=(sqrt(altitude*(2.*R+altitude))+dot(eye,sun))/R;
+  float visibility=smoothstep(-.00465,.00465,clearance);
+  float sunUp=dot(eye,sun)<0.?length(cross(eye,sun))-R:range-R;
   bool hit=earth.y>0.;
+  float sep=length(rd-sun);
+  float grazing=visibility*(1.-smoothstep(25.,170.,sunUp))*(1.-smoothstep(.04,.125,sep));
+  vec3 halo=vec3(.52,.39,.96)*(.44*exp(-sq(sep/.009))+.026*exp(-sq(sep/.016)))*grazing;
+  halo+=vec3(.8,.77,1.)*(.74*exp(-sq(sep/.067))+.096*exp(-sq(sep/.11)))*
+         (1.-grazing)*smoothstep(20.,130.,sunUp);
+  vec3 background=space(rd,tangent,visibility);
+  if(atm.y<0.)return background+halo;
   float stop=hit?earth.x:atm.y;
   float start=max(0.,atm.x);
   Ray ray=Ray(vec3(0.),vec3(1.));
@@ -365,15 +372,12 @@ vec3 simulate(vec3 rd,float pixel){
   vec3 edgePoint=normalize(eye+rd*(hit?stop:-dot(eye,rd)));
   float day=smoothstep(-.085,.23,dot(edgePoint,sun));
   float rim=hit?exp(-max(0.,-tangent)*.0024):exp(-abs(tangent-10.)*.047);
-  float sep=length(rd-sun);
   vec3 extra=vec3(.005,.058,.137)*rim*day*(1.-smoothstep(44.,97.,tangent))*mix(.5,1.,farView);
   extra+=farView*(vec3(.0026,.0041,.0088)*float(hit)+
             rim*vec3(.00092,.009,.032)*(1.-smoothstep(30.,90.,tangent)));
   vec3 result=ray.light*vec3(.8,.974,1.06)+ray.trans*ground+extra;
   // At sunrise the light is filtered through a long tangent path. The
   // strongest forward scattering comes from a narrow band above the cloud deck.
-  float sunUp=length(cross(eye,sun))-R;
-  float grazing=(1.-smoothstep(25.,170.,sunUp))*(1.-smoothstep(.04,.125,sep));
   float illum=exp(-sq((sunUp-13.)/26.));
   float band=exp(-sq((tangent-13.)/1.83));
   float fringe=exp(-sq((tangent-8.)/4.7));
@@ -384,12 +388,8 @@ vec3 simulate(vec3 rd,float pixel){
   vec3 transmission=sqrt(ray.trans);
   vec3 strip=heightColor*pow(transmission,vec3(.43))*illum*grazing*
              (.08+21.*exp(-sep*96.))*(.095+1.4*filaments);
-  result*=mix(vec3(1.),vec3(.062,.04,.039),grazing);
-  result+=strip;
-  result+=vec3(.52,.39,.96)*(.44*exp(-sq(sep/.009))+.026*exp(-sq(sep/.016)))*grazing;
-  result+=vec3(1.1,1.2,1.56)*exp(-sq(sep/.0046))*7.*grazing;
-  result+=vec3(.8,.77,1.)*(.74*exp(-sq(sep/.067))+.096*exp(-sq(sep/.11)))*
-          (1.-grazing)*smoothstep(20.,130.,sunUp);
+  result*=mix(vec3(1.),vec3(.062,.04,.039),grazing*(1.-smoothstep(45.,96.,tangent)));
+  if(!hit)result+=(strip+halo)*smoothstep(0.,5.,tangent);
   return result;
 }
 

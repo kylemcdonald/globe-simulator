@@ -99,19 +99,20 @@ export class Camera {
       this.at[3] = clamp(this.at[3] + offNadir(this.zoom) - offNadir(oldZoom), 0, 90)
       this.at[5] = wrap(this.at[5] + this.base[5] * (fraction(this.zoom) - fraction(oldZoom)))
     }
+    // Keep the globe in frame as its angular radius shrinks. Retain the
+    // user's bearing and roll at the outer zoom limit.
+    const horizon = Math.asin(R / (R + this.at[2])) / rad
+    this.at[3] = Math.min(this.at[3], (horizon + 6) * clamp((this.zoom - min) / 1.5, 0, 1))
     align(this.at, this.cursor(x, y), focus)
-    if (this.zoom === min) {
-      this.at[3] = 0
-      this.at[4] = 0
-      this.at[5] = 0
-    }
   }
-  aim(dx, dy) {
-    this.at[3] = clamp(
-      this.at[3] + (dy * 70) / innerHeight,
-      0,
-      Math.asin(R / (R + this.at[2])) / rad + 6,
-    )
+  orbit(dx, dy) {
+    // Zoom and pan use the same spherical constraint. Reproject after
+    // changing the angles so the map center stays fixed even with roll.
+    const x = innerWidth / 2,
+      y = innerHeight / 2
+    const center = this.cursor(x, y)
+    this.at[3] = clamp(this.at[3] + (dy * 70) / innerHeight, 0, Math.asin(R / (R + this.at[2])) / rad)
     this.at[4] = wrap(this.at[4] - (dx * 130) / innerWidth)
+    align(this.at, this.cursor(x, y), center)
   }
 }
