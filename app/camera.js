@@ -45,12 +45,12 @@ export function lookAt(lat, lon, height, tilt, bearing, lens) {
 
 // Width of the image plane and vertical offset for a view at some height. Each scene
 // starts with its own lens and eases into a wide one as the camera travels.
-export function layout(scene, base, height, aspect) {
+export function layout(scene, base, height, aspect, start) {
   const step = (x) => x * x * (3 - 2 * x)
   const own = scene.id || scene.city
   const whole = 2 * radius * Math.max(aspect / 0.777, 1 / 0.92)
   const wide = Math.min(whole, 0.95 * Math.max(1, aspect / 1.5))
-  const lens = own ? (36 / base[6]) * Math.max(1, aspect / scene.aspect) : whole
+  const lens = start ?? (own ? (36 / base[6]) * Math.max(1, aspect / scene.aspect) : whole)
   const away = Math.log(height / base[2])
   const k = step(clamp(Math.abs(away) / 1.5, 0, 1))
   const sensor = lens ** (1 - k) * (away > 0 ? whole : wide) ** k

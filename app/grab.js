@@ -2,6 +2,7 @@ import { Matrix4, Quaternion, Vector3, PerspectiveCamera, MathUtils } from 'thre
 import { GrabPointCameraControls } from './vendor/GrabPointCameraControls.js'
 import { R, rad, pose, clamp } from './scenes.js'
 import { layout } from './camera.js'
+import { tuple } from './travel.js'
 
 const LOWEST = 0.008
 const HIGHEST = 40000
@@ -176,10 +177,13 @@ export class GrabCamera {
       },
     })
   }
-  open(scene, at = scene.camera, lens) {
+  // `lens` fixes the width of the image plane. `start` is the width it has now, and eases
+  // toward that of the scene's surroundings as the camera travels.
+  open(scene, at = scene.camera, { lens, start } = {}) {
     this.scene = scene
     this.base = at.slice()
     this.lens = lens
+    this.start = start
     this.set(at)
     this.moved = false
   }
@@ -219,10 +223,10 @@ export class GrabCamera {
     eye.fov = (2 * Math.atan(eye.tangent)) / rad
     eye.setViewOffset(w, h, 0, offset * h, w, h)
   }
-  layout(aspect) {
+  layout(aspect, height = this.altitude()) {
     return this.lens
       ? { sensor: this.lens(aspect), offset: 0 }
-      : layout(this.scene, this.base, this.altitude(), aspect)
+      : layout(this.scene, this.base, height, aspect, this.start)
   }
   center() {
     return this.origin.clone().negate().applyQuaternion(this.axes.clone().invert())
@@ -292,22 +296,7 @@ export class GrabCamera {
     const { eye } = this
     const place = eye.position.clone().applyQuaternion(this.axes).add(this.origin)
     const facing = eye.quaternion.clone().premultiply(this.axes)
-    const axis = (x, y, z) => new Vector3(x, y, z).applyQuaternion(facing)
-    const n = place.clone().normalize()
-    const lat = Math.asin(clamp(n.y, -1, 1)),
-      lon = Math.atan2(n.x, n.z)
-    const east = new Vector3(Math.cos(lon), 0, -Math.sin(lon)),
-      north = n.clone().cross(east)
-    const ahead = axis(0, 0, -1),
-      right = axis(1, 0, 0)
-    const flat = ahead.clone().addScaledVector(n, -ahead.dot(n))
-    const tilt = Math.atan2(flat.length(), -ahead.dot(n))
-    const heading = flat.length() > 1e-7 ? flat.normalize() : axis(0, 1, 0)
-    const bearing = Math.atan2(heading.dot(east), heading.dot(north))
-    const side = east.clone().multiplyScalar(Math.cos(bearing)).addScaledVector(north, -Math.sin(bearing))
-    const top = heading.clone().multiplyScalar(Math.cos(tilt)).addScaledVector(n, Math.sin(tilt))
-    const roll = Math.atan2(right.dot(top), right.dot(side))
-    const next = [lat / rad, lon / rad, this.altitude(), tilt / rad, bearing / rad, roll / rad, this.base[6]]
+    const next = tuple(place.clone().normalize(), this.altitude(), facing, this.base[6])
     if (next.some((v, i) => Math.abs(v - this.at[i]) > 1e-9)) this.moved = true
     this.at = next
   }

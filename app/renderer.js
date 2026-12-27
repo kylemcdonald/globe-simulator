@@ -1,4 +1,4 @@
-import { unit, clamp, rad, pose, frame, toLocal, localView, R, descent, scenes } from './scenes.js'
+import { unit, clamp, rad, pose, frame, toLocal, localView, R, descent } from './scenes.js'
 import { flight } from './flight.js'
 import * as passes from './passes.js'
 import { coverage, mosaic, footprint } from './tiles.js'
@@ -12,12 +12,14 @@ const PEAK = 256
 // dissolves in, so detail never appears or leaves at once.
 const SPARE = 2
 const DISSOLVE = 480
-const neutral = scenes[0]
 const TOP = 14.2
+// Exposure in stops for sunlit cloud. Aerosol density, the same everywhere.
+const DAYLIGHT = -2.5
+const HAZE = 0.6
 const image2D = ['transMap', 'bounceMap', 'wave0', 'wave1', 'wave2', 'landMap', 'oceans', 'normals', 'tile', 'localMap', 'oldMap']
 // The first sixteen are used by the image pass, the rest only by preparation.
 const slots = ['fieldMap', 'shadeMap', 'peakMap', 'noiseMap', 'veilMap', ...image2D]
-slots.push('blank', 'weatherMap', 'rawMap', 'previous', 'coverMap', 'kindMap', 'cirrusMap', 'patchMap')
+slots.push('blank', 'weatherMap', 'rawMap', 'previous', 'coverMap', 'lowMap', 'deepMap', 'windMap', 'cirrusMap')
 
 async function get(path) {
   const res = await fetch(path)
@@ -61,7 +63,7 @@ export async function createRenderer(canvas, progress = () => {}) {
     // Request a smaller decode up front on tablets and phones to avoid
     // allocating three full-size planetary bitmaps alongside GPU textures.
     let bitmap =
-      wrap && max < 8192
+      wrap && max < 8192 && !path.startsWith('controls/')
         ? await createImageBitmap(await (await get(path)).blob(), {
             premultiplyAlpha: 'none',
             colorSpaceConversion: 'none',
@@ -122,31 +124,8 @@ export async function createRenderer(canvas, progress = () => {}) {
   asset('landMap', upload('assets/earth.jpg', false, true, 'landMap'))
   asset('oceans', upload('assets/water.png', true, true, 'oceans'))
   asset('normals', upload('assets/relief.jpg', false, true, 'normals'))
-  asset('coverMap', upload('controls/cover.jpg', true, true, 'coverMap'))
-  asset('kindMap', upload('controls/kind.webp', false, true, 'kindMap'))
+  for (const name of ['cover', 'low', 'deep', 'wind']) asset(name + 'Map', upload('controls/' + name + '.webp', false, true, name + 'Map'))
   asset('cirrusMap', upload('controls/cirrus.webp', true, false, 'cirrusMap'))
-  // Every patch is part of the same globe, whichever view is open.
-  const patches = await (await get('controls/patches.json')).json()
-  asset('patches', loadPatches())
-  async function loadPatches() {
-    const size = lowMemory ? 512 : 1024
-    const images = await Promise.all(
-      patches.map(async ({ name }) =>
-        createImageBitmap(await (await get('controls/' + name + '.webp')).blob(), {
-          premultiplyAlpha: 'none',
-          colorSpaceConversion: 'none',
-          resizeWidth: size,
-          resizeHeight: size,
-        }),
-      ),
-    )
-    texture('patchMap', array, gl.RGBA8, size, { layers: patches.length, mip: true })
-    images.forEach((b, i) => {
-      gl.texSubImage3D(array, 0, 0, 0, i, size, size, 1, gl.RGBA, gl.UNSIGNED_BYTE, b)
-      b.close()
-    })
-    gl.generateMipmap(array)
-  }
 
   const [common, frag] = await Promise.all(['earth.glsl', 'earth.frag'].map((f) => get(f).then((r) => r.text())))
   const head = '#version 300 es\n' + common + '\n'
@@ -221,7 +200,7 @@ void main(){
   texture('rawMap', array, gl.RGBA16F, FIELD, { layers: 1, linear: false })
   const LAYERS = LEVELS + SPARE
   texture('fieldMap', array, gl.RGBA16F, FIELD, { layers: LAYERS })
-  texture('weatherMap', array, gl.RGBA16F, WEATHER, { layers: 1, mip: true })
+  texture('weatherMap', array, gl.RGBA16F, WEATHER, { layers: 2, mip: true })
   texture('veilMap', array, gl.RGBA16F, WEATHER, { layers: LAYERS })
   texture('peakMap', array, gl.R16F, PEAK, { layers: 1, linear: false })
   const strips = [maps.peakMap]
@@ -326,15 +305,7 @@ void main(){
       target(size, outputs)
       return l
     }
-    const l = pass('weather', WEATHER, [[maps.weatherMap, 0]], {
-      guidance: state.guidance,
-      amount: state.amount,
-      relief: state.relief,
-    })
-    gl.uniform1i(l.patchCount, state.patches.length)
-    gl.uniformMatrix3fv(l.patchFrame, false, state.patches.flatMap((p) => p.frame))
-    gl.uniform2fv(l.patchForm, state.patches.flatMap((p) => [p.size, p.towers]))
-    gl.uniform1iv(l.patchLayer, state.patches.map((p) => p.layer))
+    pass('weather', WEATHER, [[maps.weatherMap, 0], [maps.weatherMap, 1]], { amount: state.amount, relief: state.relief })
     triangle()
     attach('weatherMap')
     gl.generateMipmap(array)
@@ -434,9 +405,8 @@ void main(){
       amount: opts.clouds ?? 1,
       relief: opts.depth ?? 1,
       drift: opts.wind ?? 0,
-      guidance: opts.guidance ?? 1,
     })
-    const key = [view.world, state.amount, state.relief, state.drift, state.guidance, view.id].join()
+    const key = [view.world, state.amount, state.relief, state.drift].join()
     const fresh = key !== weather
     if (fresh) {
       state.world = view.world
@@ -446,10 +416,6 @@ void main(){
         oldLayers[level] = -1
         fades[level] = 1
       })
-      // The patch of the open photograph lies on top of any it overlaps.
-      state.patches = patches
-        .map((p, layer) => ({ ...p, layer, frame: frame(p.lat, p.lon, p.heading) }))
-        .sort((a, b) => (a.name === String(view.id)) - (b.name === String(view.id)))
       weather = key
     }
     const points = footprints(view)
@@ -620,66 +586,146 @@ void main(){
     const changing = prepareClouds(view, opts)
     // Waves are too small to see from orbit. Their statistics still set the glint.
     waves(view.height < 60 ? (view.time ?? 0) : 0)
-    target(1, [])
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-    gl.viewport(0, 0, w, h)
     const l = use(fades.some((k) => k < 1) ? 'fading' : 'image')
     gl.uniform3fv(l.eye, view.eye)
     gl.uniformMatrix3fv(l.axes, false, view.axes)
-    gl.uniform2f(l.resolution, w, h)
     gl.uniform2fv(l.lens, view.lens)
-    gl.uniformMatrix3fv(l.response, false, view.response)
     for (const name of ['rect', 'localRect', 'oldRect']) gl.uniform4fv(l[name], view[name] || [0, 0, 0, 0])
     const values = {
+      texel: view.pixel,
       height: view.height,
-      exposure: view.exposure + (opts.exposure ?? 0),
       seaTime: view.time ?? 0,
       shift: view.shift,
-      roughness: view.roughness,
-      glint: view.glint * (opts.glint ?? 1),
-      glare: view.glare ?? 1,
+      glint: opts.glint ?? 1,
       shadows: opts.shadows ?? 1,
       bank: view.bank ?? 0,
       detail: view.detail ?? 0,
       transition: view.transition ?? 1,
     }
     for (const [name, value] of Object.entries(values)) gl.uniform1f(l[name], value)
+    const adapting = expose(l, view, opts)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.viewport(0, 0, w, h)
+    gl.uniform2f(l.resolution, w, h)
+    gl.uniform1f(l.exposure, stops + (opts.exposure ?? 0))
     triangle()
     gl.bindVertexArray(null)
-    return changing
+    return changing || adapting
   }
 
-  // The recorded flight supplies its own camera, Sun and film.
+  // Automatic exposure. A sparse image of the view is measured, and the exposure eases
+  // toward it like an eye. Nothing about it depends on which view is open.
+  const METER = [64, 40]
+  texture('blank', gl.TEXTURE_2D, gl.RGBA16F, METER)
+  const sensor_ = maps.blank
+  texture('blank', gl.TEXTURE_2D, gl.RGBA8, 1)
+  const readings = gl.createBuffer()
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, readings)
+  gl.bufferData(gl.PIXEL_PACK_BUFFER, METER[0] * METER[1] * 16, gl.STREAM_READ)
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
+  const light = new Float32Array(METER[0] * METER[1] * 4)
+  let stops,
+    goal,
+    fence,
+    metered = 0
+  // Light that falls on the scene, as the most stops a sunlit white cloud there allows.
+  function incident({ eye: e, axes: m, sun }) {
+    const up = (p) => (p[0] * sun[0] + (p[1] + R) * sun[1] + p[2] * sun[2]) / Math.hypot(p[0], p[1] + R, p[2])
+    let mu = up(e)
+    const b = e[0] * m[6] + (e[1] + R) * m[7] + e[2] * m[8]
+    const q = b * b - (e[0] ** 2 + e[1] ** 2 + e[2] ** 2 + 2 * R * e[1])
+    if (q > 0 && b < 0) mu = Math.max(mu, up(e.map((v, i) => v + m[6 + i] * (-b - Math.sqrt(q)))))
+    return DAYLIGHT + 0.5 - Math.log2(clamp(mu + 0.04, 0.002, 1))
+  }
+  function judge(cap) {
+    const seen = []
+    for (let i = 0; i < light.length; i += 4)
+      if (light[i + 3] > 0.5) seen.push(0.25 * light[i] + 0.6 * light[i + 1] + 0.15 * light[i + 2])
+    if (seen.length < 8) return goal ?? DAYLIGHT
+    seen.sort((a, b) => a - b)
+    const top = seen[Math.floor(seen.length * 0.985)]
+    // The night side of the globe says nothing about its day side.
+    const lit = seen.filter((v) => v > top * 0.03)
+    const high = lit[Math.floor(lit.length * 0.94)]
+    const middle = Math.exp(lit.reduce((a, v) => a + Math.log(v), 0) / lit.length)
+    // Keep bright clouds just below white, and a dim, even view from turning gray.
+    const want = Math.min(cap, Math.log2(Math.min(0.8 / high, 0.5 / middle)))
+    // Dusk stays darker than noon, and deep night stays dark.
+    return want < DAYLIGHT ? want : DAYLIGHT + 7 * (1 - Math.exp(-(want - DAYLIGHT) / 8.5))
+  }
+  function expose(l, view, opts) {
+    const now = opts.now ?? performance.now()
+    const measure = () => {
+      target(METER, [[sensor_]])
+      gl.uniform1i(l.meter, 1)
+      gl.uniform2f(l.resolution, ...METER)
+      triangle()
+      gl.uniform1i(l.meter, 0)
+    }
+    if (!opts.live || stops === undefined) {
+      measure()
+      gl.readPixels(0, 0, ...METER, gl.RGBA, gl.FLOAT, light)
+      stops = goal = judge(incident(view))
+      metered = now
+      if (fence) gl.deleteSync(fence)
+      fence = undefined
+      return false
+    }
+    let fresh = false
+    if (fence && gl.getSyncParameter(fence, gl.SYNC_STATUS) === gl.SIGNALED) {
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, readings)
+      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, light)
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
+      gl.deleteSync(fence)
+      fence = undefined
+      const next = judge(incident(view))
+      fresh = Math.abs(next - goal) < 0.02
+      goal = next
+    }
+    if (!fence) {
+      measure()
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, readings)
+      gl.readPixels(0, 0, ...METER, gl.RGBA, gl.FLOAT, 0)
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
+      fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+    }
+    // Eyes close faster than they open.
+    const dt = clamp(now - metered, 0, 100)
+    metered = now
+    stops += (goal - stops) * (1 - Math.exp(-dt / (goal < stops ? 260 : 520)))
+    return !fresh || Math.abs(goal - stops) > 0.01
+  }
+
+  // The recorded flight supplies its own camera and Sun.
   const landing = frame(descent.camera[0], descent.camera[1], descent.heading)
+  // From the frame of the landing to the axes of the globe.
+  const spread = (v) => [0, 1, 2].map((i) => landing[i] * v[0] + landing[3 + i] * v[1] + landing[6 + i] * v[2])
+  // Where the Sun of the flight stands overhead.
+  function flightSun(t) {
+    const s = spread(flight(t).sun)
+    return [Math.asin(s[1]) / rad, Math.atan2(s[0], s[2]) / rad]
+  }
   function fly(t, opts = {}) {
     const view = flight(t, opts.look)
     const aspect = canvas.width / canvas.height
     // Match the reference frame. Taller windows see more sky and sea.
     const half = view.lens * Math.max(1, (16 / 9 / aspect) * 0.8)
     maps.tile = maps.localMap = maps.oldMap = undefined
-    // A camera that has left the path keeps the light and film of the moment it left.
+    // A camera that has left the path keeps the light of the moment it left.
     const cam = opts.camera
     let world = landing
     if (cam) {
-      const p = footprint(cam)
-      const spot = unit((p.lat * 180) / Math.PI, (p.lon * 180) / Math.PI)
-      if (Math.acos(clamp(spot[0] * landing[3] + spot[1] * landing[4] + spot[2] * landing[5], -1, 1)) * R > 1500) {
-        world = settle(cam)
-        const s = [0, 1, 2].map((i) => landing[i] * view.sun[0] + landing[3 + i] * view.sun[1] + landing[6 + i] * view.sun[2])
-        view.sun = toLocal(world, s)
-      }
+      world = settle(cam)
+      if (world !== landing) view.sun = toLocal(world, spread(view.sun))
       Object.assign(view, localView(cam, world), { height: cam[2] })
     }
     view.changing = draw(
       {
         ...view,
-        id: 'approach', // The finer of its two patches goes on top.
         world,
-        haze: view.haze * (opts.haze ?? 1),
+        haze: HAZE * (opts.haze ?? 1),
         lens: [half * aspect, half],
         shift: 0,
-        roughness: 1,
-        glint: 1,
         bank: world === landing ? 1 : 0,
         time: opts.time ?? t,
       },
@@ -692,9 +738,8 @@ void main(){
   const across = (aspect) => flight(0).lens * Math.max(1, (16 / 9 / aspect) * 0.8) * aspect * 2
   function flightCamera(t) {
     const { eye, axes, height } = flight(t)
-    const turn = (v) => [0, 1, 2].map((i) => landing[i] * v[0] + landing[3 + i] * v[1] + landing[6 + i] * v[2])
-    const n = turn([eye[0], eye[1] + R, eye[2]]).map((v) => v / (R + height))
-    const [right, , ahead] = [0, 3, 6].map((i) => turn(axes.slice(i, i + 3)))
+    const n = spread([eye[0], eye[1] + R, eye[2]]).map((v) => v / (R + height))
+    const [right, , ahead] = [0, 3, 6].map((i) => spread(axes.slice(i, i + 3)))
     const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
     const lat = Math.asin(n[1]) / rad,
       lon = Math.atan2(n[0], n[2]) / rad
@@ -738,6 +783,11 @@ void main(){
   function settle(cam) {
     const p = footprint(cam)
     const spot = unit((p.lat * 180) / Math.PI, (p.lon * 180) / Math.PI)
+    // Share the frame of the recorded flight around its landing.
+    if (Math.acos(clamp(spot[0] * landing[3] + spot[1] * landing[4] + spot[2] * landing[5], -1, 1)) * R < 1500) {
+      anchor = undefined
+      return landing
+    }
     const limit = cam[2] > 3000 ? 1400 : cam[2] < 60 ? 600 : 2200
     if (!anchor || Math.acos(clamp(spot[0] * anchor.spot[0] + spot[1] * anchor.spot[1] + spot[2] * anchor.spot[2], -1, 1)) * R > limit)
       anchor = { spot, world: frame((p.lat * 180) / Math.PI, (p.lon * 180) / Math.PI) }
@@ -747,7 +797,7 @@ void main(){
     const { width: w, height: h } = canvas
     const wrap = (tex) => tex && { tex, target: gl.TEXTURE_2D }
     maps.tile = wrap(textures.get('assets/' + region + '.webp?v=2')?.tex)
-    const streamed = opts.explore && loaded && cam[2] < 4000
+    const streamed = loaded && cam[2] < 4000
     const fade = streamed ? clamp((performance.now() - loaded.start) / 510, 0, 1) : 1
     if (fade === 1 && previous) {
       gl.deleteTexture(previous.tex)
@@ -778,25 +828,17 @@ void main(){
       detail *= age * age * (3 - 2 * age)
       arriving = age < 1
     }
-    // Far from a photograph's own camera, return to the neutral film of the globe.
-    const [exposure, haze, roughness, glint] = s.film
-    const away = clamp((cam[2] - 480) / 4000, 0, 1)
-    const mix = (a, b) => a + (b - a) * away
     const changing = draw(
       {
         ...localView(cam, world),
-        id: s.id,
         world,
         sun: toLocal(world, unit(s.sun[0], s.sun[1] + (opts.sun || 0))),
         height: cam[2],
-        haze: mix(haze, neutral.film[1]) * (opts.haze ?? 1),
-        exposure: mix(exposure, neutral.film[0]),
-        response: s.response.map((v, i) => mix(v, neutral.response[i])),
-        roughness: mix(roughness, neutral.film[2]),
-        glint: mix(glint, neutral.film[3]),
-        glare: mix(s.glare ?? 1, 1),
+        haze: HAZE * (opts.haze ?? 1),
         lens: [sensor / 2, sensor / 2 / aspect],
         shift: 2 * (opts.offset || 0),
+        bank: world === landing ? 1 : 0,
+        time: opts.time,
         detail,
         rect: bounds[region] || [0, 0, 1, 1],
         localRect: windowOf(loaded),
@@ -810,5 +852,5 @@ void main(){
   const debug = gl.getExtension('WEBGL_debug_renderer_info')
   const software =
     debug && /swiftshader|llvmpipe|software/i.test(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL))
-  return { gl, render, fly, flightCamera, probe, across, prepare, regionAt, stream, forget, software }
+  return { gl, flightSun, get stops() { return stops }, render, fly, flightCamera, probe, across, prepare, regionAt, stream, forget, software }
 }

@@ -6,7 +6,8 @@ precision highp int;
 precision highp sampler2D;
 precision highp sampler3D;
 precision highp sampler2DArray;
-const float R=6371., PI=3.14159265, AIR=100., BASE=.75;
+const float R=6371., PI=3.14159265, AIR=100.;
+const float LOWEST=.2; // No cloud base lies below this altitude.
 const float MIDDLE=6.; // Stored heights are relative, for finer half floats.
 const int LEVELS=6;
 uniform mat3 world;

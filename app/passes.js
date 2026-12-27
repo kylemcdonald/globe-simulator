@@ -89,6 +89,7 @@ void main(){
 // level hold one candidate cloud each, so clouds have fixed places without a list,
 // a seam or crowding at the poles.
 const lattice = `
+uniform sampler2D coverMap,lowMap,deepMap,windMap;
 vec3 rnd3(ivec3 p,uint seed){
   uvec3 v=uvec3(p+1048576)+seed*uvec3(131u,57u,241u);
   v=v*1664525u+1013904223u;
@@ -110,124 +111,172 @@ vec3 noiseAt(vec3 n,float period,float foot){
   n=vec3(c*n.x-s*n.y,s*n.x+c*n.y,n.z);n=vec3(n.x,d*n.y-e*n.z,e*n.y+d*n.z);
   return textureLod(noiseMap,n*(R/period),log2(max(1.,foot*128./period))).xyz;
 }
-// Prevailing westerlies with slow meanders. Ice trails and anvils follow it.
-vec3 windAt(vec3 n){
+// The control maps in equirectangular form. They describe the air, not single clouds.
+vec4 climate(sampler2D map,vec3 n,float foot){
+  vec2 uv=vec2(atan(n.x,n.z)*(.5/PI)+.5,.5-atan(n.y,length(n.xz))/PI);
+  return textureLod(map,uv,log2(max(1.,foot*float(textureSize(map,0).x)/(2.*PI*R)/max(.03,length(n.xz)))));
+}
+// Wind near the ground or near the tropopause, with small meanders. Streets, waves, ice
+// trails and anvils follow it.
+vec3 windAt(vec3 n,bool high){
   vec3 east=normalize(vec3(n.z,0.,-n.x)+1.e-5),north=cross(n,east);
-  float a=(textureLod(noiseMap,n*1.1+.31,0.).z-.5)*3.6+(textureLod(noiseMap,n*3.7+.77,0.).z-.5)*1.7;
+  vec4 w=climate(windMap,n,20.)-.502;
+  vec2 v=(high?w.ba:w.rg)+1.e-4;
+  float a=atan(v.y,v.x)+(textureLod(noiseMap,n*9.7+.77,0.).z-.5)*1.1;
   return east*cos(a)+north*sin(a);
 }
-// Shallow convection. Several scales compete for the moisture that the cover map
-// grants. The noise is centered on its measured mean and the threshold on its spread,
-// so the fraction of sky they fill equals the map. Positive inside a cloud.
-// Texels average away the finest scales. \`blur\` is the spread they had, so every level
-// knows how much cloud it cannot draw, and all levels agree on the amount.
+// Share of the variance of each channel that survives in the mip chain.
 vec3 kept(float period,float texel){
-  // Share of the variance of each channel that survives in the mip chain.
   float m=log2(max(1.,texel*128./period));
   return 1.-smoothstep(vec3(1.9,.6,1.6),vec3(6.1,5.1,6.6),vec3(m));
 }
+const vec3 MEAN=vec3(.703,.71,.5),VARY=vec3(.0151,.0143,.0064);
+// Several scales compete for the moisture that the cover map grants. \`Energy\` sums them
+// with their total spread and the part that texels average away. The threshold follows
+// the spread, so the fraction of sky they fill equals the map, for every type of cloud.
+struct Energy{float sum,all,lost;};
+void add(inout Energy e,vec3 at,float period,float texel,vec3 weight){
+  vec3 v=VARY*weight*weight;
+  e.sum+=dot(noiseAt(at,period,texel)-MEAN,weight);e.all+=v.x+v.y+v.z;
+  e.lost+=dot(v,1.-kept(period,texel));
+}
+// Noise averaged along a direction keeps only bands parallel to it.
+void band(inout Energy e,vec3 at,vec3 along,float period,float texel,float weight){
+  float s=0.;
+  for(int i=-2;i<=2;i++)s+=noiseAt(at+along*(float(i)*.18*period/R),period,texel).z*.2-.1;
+  float v=.0021*weight*weight;
+  e.sum+=s*weight;e.all+=v;e.lost+=v*(1.-kept(period,texel).z);
+}
+float settle(Energy e,float cover,out float blur){
+  float k=1.03/sqrt(e.all);
+  blur=sqrt(e.lost)*k;
+  return e.sum*k-.68*log((1.-min(cover,.985))/max(cover,.002));
+}
+// Slow bends carry every scale along and hide the period of the volume.
+vec3 bent(vec3 home,float texel){
+  return home+((noiseAt(home+.11,410.,texel)-.5)*26.+(noiseAt(home+.67,97.,texel)-.5)*5.)/R;
+}
+// Low cloud, positive inside. The air decides the pattern: scattered heaps, streets along
+// the wind, closed cells with thin dark seams, open cells ringed by cloud, or a flat sheet.
 float shallow(vec3 home,vec4 c,float texel,out float blur){
-  // Slow bends carry every scale along and hide the period of the volume.
-  home+=((noiseAt(home+.11,410.,texel)-.5)*26.+(noiseAt(home+.67,97.,texel)-.5)*5.)/R;
-  vec3 broad=noiseAt(home+.37,31.,texel),mid=noiseAt(home,14.3,texel),fine=noiseAt(home+.21,5.3,texel);
-  // Rolls along the wind: noise averaged down the stream keeps only its cross-wind part.
-  vec3 wind=windAt(home);float roll=0.,ripple=0.;
-  for(int i=-2;i<=2;i++){
-    roll+=noiseAt(home+wind*(float(i)*4.6/R),26.,texel).z*.2-.1;
-    ripple+=noiseAt(home+wind*(float(i)*1.5/R),9.1,texel).z*.2-.1;
+  float cell=climate(lowMap,home,texel).a*2.-1.,street=climate(deepMap,home,texel).a,sheet=c.a;
+  vec3 at=bent(home,texel);
+  float order=abs(cell),loose=(1.-.62*sheet)*(1.-.60*order);
+  Energy e=Energy(0.,0.,0.);
+  add(e,at+.37,31.,texel,vec3(0.,0.,mix(5.2,2.4,sheet)*(1.-.5*order)));
+  // Convection cells some 25 km wide, and a second size that breaks their regularity.
+  if(order>.01){
+    add(e,at+.05,104.,texel,vec3(7.6*cell,0.,0.));
+    add(e,at+.83,61.,texel,vec3(2.6*cell,0.,0.));
   }
-  float grain=mix(1.,.55,smoothstep(.45,.95,c.r)*(1.-c.a));
-  float wide=mix(3.4,2.4,c.a),wave=mix(.5,2.6,c.a);
-  float energy=(broad.z-.5)*wide+roll*3.6+ripple*wave
-    +grain*((mid.x-.703)*2.6+(mid.y-.71)*4.6+(fine.x-.703)*4.2+(fine.y-.71)*4.4+(fine.z-.5)*1.4);
-  vec3 a=1.-kept(31.,texel),b=1.-kept(14.3,texel),d=1.-kept(5.3,texel);
-  float lost=.0064*sq(wide)*a.z+.0021*13.*(1.-kept(26.,texel).z)+.0021*sq(wave)*(1.-kept(9.1,texel).z)
-    +sq(grain)*(.0151*6.8*b.x+.0143*21.2*b.y+.0151*17.6*d.x+.0143*19.4*d.y+.0064*2.*d.z);
-  blur=sqrt(lost);
-  return energy-.68*mix(.75,1.,grain)*log((1.-min(c.r,.985))/max(c.r,.002));
+  vec3 wind=windAt(home,false);
+  band(e,at,wind,26.,texel,3.+3.*street);
+  band(e,at+.29,wind,12.7,texel,1.+15.*street);
+  add(e,at,14.3,texel,vec3(2.6,4.6,0.)*loose);
+  add(e,at+.21,5.3,texel,vec3(4.2,4.4,1.4)*loose*(1.-.45*street));
+  return settle(e,c.r,blur);
+}
+// Middle cloud: rippled flocks where it is thin, and gray sheets where air rises.
+float middling(vec3 home,vec4 u,float texel,out float blur){
+  vec3 at=bent(home+.4,texel),wind=windAt(home,true),crest=cross(home,wind);
+  float solid=smoothstep(.3,1.3,u.b);
+  float wave=smoothstep(.44,.62,noiseAt(home+.9,300.,texel).z)*(1.-.7*solid);
+  Energy e=Energy(0.,0.,0.);
+  add(e,at+.53,61.,texel,vec3(0.,0.,5.));
+  add(e,at+.17,17.,texel,vec3(2.6,1.,2.));
+  band(e,at+.31,crest,7.9,texel,3.+16.*wave);
+  add(e,at+.29,3.3,texel,vec3(5.2,3.,1.)*(1.-.72*solid)*(1.-.4*wave));
+  return settle(e,u.r,blur);
 }
 // Mean cover of a texel, from the energy it resolves and the spread it does not.
 float share(float energy,float blur){return 1./(1.+exp(-clamp((energy-.56)/(.59*blur+.05),-30.,30.)));}
 `
 
-// Weather at the scale of one level: the painted controls, plus what they leave open.
-// Single storm towers and the meso-scale breaks between cells are added here.
+// Weather at the scale of one level: the control maps, plus what they leave open. Single
+// storm towers and the breaks between groups of clouds are added here.
 export const weather = lattice + `
-uniform sampler2D coverMap,kindMap;
-uniform sampler2DArray patchMap;
-const int PATCHES=16;
-uniform mat3 patchFrame[PATCHES];
-uniform vec2 patchForm[PATCHES]; // width, share of generated towers
-uniform int patchCount,patchLayer[PATCHES];
-uniform float layer,resolution,guidance,amount,relief,drift;
-out vec4 frag;
-// cover, height in km, ice, sheet. extra is the share of generated towers.
-vec4 control(vec3 n,float foot,out float extra){
-  vec2 uv=vec2(atan(n.x,n.z)*(.5/PI)+.5,.5-atan(n.y,length(n.xz))/PI);
-  float thin=max(.03,length(n.xz));
-  float lod=log2(max(1.,foot*float(textureSize(coverMap,0).x)/(2.*PI*R)/thin));
-  vec4 c=vec4(textureLod(coverMap,uv,lod).r,textureLod(kindMap,uv,lod).grb);
-  extra=1.;
-  if(guidance>0.)for(int i=0;i<patchCount;i++){
-    vec3 q=n*patchFrame[i];
-    float size=patchForm[i].x;
-    if(q.y<.6)continue;
-    vec2 p=project(q)/size;
-    float edge=.5-max(abs(p.x),abs(p.y));
-    if(edge<=0.)continue;
-    vec4 s=textureLod(patchMap,vec3(p.x+.5,.5-p.y,float(patchLayer[i])),log2(max(1.,foot*1024./size)));
-    s.a=(s.a-.25)/.75;
-    float w=guidance*smoothstep(0.,.06,edge);
-    c=mix(c,s,w);extra=mix(extra,patchForm[i].y,w);
-  }
-  c.g*=16.;
-  return c;
+uniform float layer,resolution,amount,relief,drift;
+layout(location=0) out vec4 low;  // cover, top (km), ice, sheet
+layout(location=1) out vec4 high; // middle cover, middle base, middle depth, cloud base
+struct Air{vec4 cover,low,deep;};
+Air airAt(vec3 n,float foot){
+  Air a=Air(climate(coverMap,n,foot),climate(lowMap,n,foot),climate(deepMap,n,foot));
+  a.low.rg*=vec2(8.,4.);a.deep.rgb*=vec3(8.,4.,16.);
+  a.low.g=max(LOWEST+.02,a.low.g);
+  return a;
 }
 void main(){
   vec4 w=levels[int(layer)];
   vec2 m=w.xy+(gl_FragCoord.xy/resolution-.5)*w.z;
   float foot=w.z/resolution/stretch(m);
   vec3 n=world*normalAt(m);
-  // The wind slider moves the weather around the axis of the globe.
+  // Weather can turn around the axis of the globe.
   float turn=drift/R;n=vec3(n.x*cos(turn)-n.z*sin(turn),n.y,n.x*sin(turn)+n.z*cos(turn));
-  float extra;vec4 c=control(n,foot*.8,extra);
-  // Cells gather in patches of tens of kilometers and leave clear lanes.
-  float cells=noiseAt(n,150.,foot).y,meso=noiseAt(n+.13,64.,foot).z,wide=noiseAt(n+.41,420.,foot).z;
-  float uneven=(meso-.5)*1.1+(wide-.5)*.8+(cells-.71)*.5*(1.-c.a);
-  float free=c.r*(1.-c.r)*4.*extra;
-  c.r=sat(c.r+uneven*free*.85);
-  c.b=sat(c.b*(1.+(wide-.5)*.9*extra));
-  // Deep convection: a few towers per storm, each with its own crown of ice.
-  if(extra>.01&&c.r+c.b>.02&&foot<14.){
-    const float SIZE=17.;
-    vec3 p=n*R/SIZE;ivec3 base=ivec3(floor(p));
-    float fade=extra*(1.-smoothstep(5.,14.,foot)),body=0.,top=0.,crown=0.;
-    vec3 wind=windAt(n);
-    for(int z=-2;z<=2;z++)for(int y=-2;y<=2;y++)for(int x=-2;x<=2;x++){
-      ivec3 id=base+ivec3(x,y,z);vec3 q;
-      if(!resident(id,SIZE,7u,q))continue;
-      vec3 d=(n-q)*R;if(dot(d,d)>1100.)continue;
-      float e;vec4 k=control(q,8.,e);vec3 r=rnd3(id,19u);
-      if(r.x>smoothstep(4.2,10.5,k.g)*smoothstep(.12,.55,k.r)*.85)continue;
-      float rise=k.g*(.72+.42*r.y),radius=(1.5+3.4*r.z*r.z)*(.5+rise/16.);
-      float u=length(d)/radius;
-      body=max(body,1.-smoothstep(.8,1.45,u));
-      top=max(top,rise*sqrt(max(0.,1.-u*u*.42)));
-      if(rise>8.6){
-        // Outflow streams downwind of the updraft.
-        float reach=radius*(2.2+3.*fract(r.y*7.3));
-        vec3 v=d-wind*reach*.45;float along=dot(v,wind);
-        float s=length(v-wind*along*.42)/reach+(meso-.5)*1.1+(cells-.71)*.5;
-        crown=max(crown,1.-smoothstep(.5,1.15,s));
+  // Winds fold the edges of the maps, which are only known every 14 km.
+  vec3 fold=((noiseAt(n+.7,190.,foot)-MEAN)*44.+(noiseAt(n+.2,71.,foot)-MEAN)*22.)/R;
+  Air a=airAt(normalize(n+fold),foot*.8);
+  float base=a.low.g,vigor=a.cover.a;
+  low=vec4(a.cover.g,a.low.r,a.cover.b,a.low.b);
+  high=vec4(a.cover.r,a.deep.r,a.deep.g,base);
+  // Clouds gather in groups of tens of kilometers and leave clear lanes. Each layer has its own.
+  vec3 broad=noiseAt(n+.41,420.,foot),meso=noiseAt(n+.13,64.,foot);
+  float cells=noiseAt(n,150.,foot).y;
+  float uneven=(meso.z-.5)*1.1+(broad.z-.5)*.8+(cells-.71)*.5*(1.-low.a);
+  low.r=sat(low.r+uneven*low.r*(1.-low.r)*3.4);
+  float other=(noiseAt(n+.57,83.,foot).z-.5)*1.4+(noiseAt(n+.92,370.,foot).z-.5)*1.3;
+  high.r=sat(high.r+other*high.r*(1.-high.r)*3.6);
+  high.g*=1.+(broad.z-.5)*.35;
+  low.b=sat(low.b*(1.+(broad.x-.703)*1.6));
+  float depth=max(.2,low.g-base);
+  low.g=base+depth*clamp(1.+(meso.x-.703)*1.9+(broad.z-.5)*.8,.5,1.6);
+  // Rising towers. Small ones grow from the larger cumulus of any humid day. Tall ones need
+  // the energy of deep convection, and end in a crown of ice below the tropopause.
+  float chance=max(vigor,.22*(1.-low.a)*smoothstep(.08,.35,low.r));
+  if(chance>.004){
+    vec3 wind=windAt(n,true);
+    for(int kind=0;kind<2;kind++){
+      float size=kind==0?17.:6.4,fade=kind==0?1.-smoothstep(5.,14.,foot):1.-smoothstep(1.6,5.,foot);
+      if(fade<=0.)continue;
+      float body=0.,top=0.,crown=0.;
+      vec3 p=n*R/size;ivec3 cell=ivec3(floor(p));
+      for(int z=-2;z<=2;z++)for(int y=-2;y<=2;y++)for(int x=-2;x<=2;x++){
+        ivec3 id=cell+ivec3(x,y,z);vec3 q;
+        if(!resident(id,size,uint(7+kind),q))continue;
+        vec3 d=(n-q)*R;if(dot(d,d)>size*size*3.8)continue;
+        vec3 r=rnd3(id,uint(19+kind));
+        Air k=airAt(q,8.);
+        float room=k.deep.b-k.low.g,rise,radius;
+        if(kind==0){
+          if(r.x>.78*pow(k.cover.a,1.2))continue;
+          rise=room*mix(.38,1.06,r.y);radius=(2.+4.2*r.z*r.z)*(.35+rise/15.);
+        }else{
+          float humid=(1.-k.low.b)*smoothstep(.10,.36,k.cover.g);
+          if(r.x>.07*humid+.42*smoothstep(.02,.5,k.cover.a))continue;
+          rise=min(room,mix((k.low.r-k.low.g)*(1.3+1.5*r.y),1.6+4.*r.y*r.y,smoothstep(.02,.35,k.cover.a)));
+          radius=(.55+1.1*r.z)*(.55+rise/7.);
+        }
+        float u=length(d)/radius;
+        body=max(body,1.-smoothstep(.8,1.45,u));
+        top=max(top,rise*sqrt(max(0.,1.-u*u*.42)));
+        if(kind==0&&rise>4.5&&rise>room*.74){
+          // Outflow streams downwind of the updraft.
+          float reach=radius*(2.+3.6*fract(r.y*7.3));
+          vec3 v=d-wind*reach*.45;float along=dot(v,wind);
+          float s=length(v-wind*along*.42)/reach+(meso.z-.5)*1.1+(cells-.71)*.5;
+          crown=max(crown,1.-smoothstep(.1,1.2,s));
+        }
       }
+      low.r=max(low.r,body*fade);low.g=max(low.g,base+top*fade);
+      low.a*=1.-body*fade;low.b=max(low.b,crown*fade*.98);
     }
-    c.r=max(c.r,body*fade);c.g=max(c.g*(1.-.45*fade*smoothstep(4.,8.,c.g)),top*fade);
-    c.b=max(c.b,crown*fade*.98);
+    // Too coarse for single storms: keep the area that they and their crowns cover.
+    float lost=smoothstep(5.,14.,foot)*vigor;
+    low.r=max(low.r,lost*.55);low.b=max(low.b,lost*.62);low.g=max(low.g,base+(a.deep.b-base)*.5*lost);
   }
-  c.r=sat(c.r*min(1.,amount)+max(0.,amount-1.)*.45*(.4+c.r));
-  c.b*=min(1.5,amount);
-  c.g=BASE+max(.3,c.g-BASE)*relief;
-  frag=c;
+  low.r=sat(low.r*min(1.,amount)+max(0.,amount-1.)*.45*(.4+low.r));
+  high.r=sat(high.r*min(1.,amount)+max(0.,amount-1.)*.4*high.r);
+  low.b*=min(1.5,amount);
+  low.g=base+max(.15,low.g-base)*relief;high.b*=relief;
 }`
 
 // Cumulus domes of three sizes and continuous sheets, as height maps.
@@ -235,9 +284,9 @@ export const field = lattice + `
 uniform sampler2DArray weatherMap;
 uniform float layer,resolution,drift;
 out vec4 frag;
-vec4 near(vec2 m,float lod){vec4 w=levels[int(layer)];return textureLod(weatherMap,vec3((m-w.xy)/w.z+.5,0.),lod);}
+vec4 near(vec2 m,float lod,float side){vec4 w=levels[int(layer)];return textureLod(weatherMap,vec3((m-w.xy)/w.z+.5,side),lod);}
 // Height of the smooth core that carries the turrets of a deep cloud.
-float core(vec4 c){return max(0.,c.g-BASE)*smoothstep(2.6,5.5,c.g)*(1.-.8*c.a)*smoothstep(.22,.92,c.r)*.86;}
+float core(vec4 c,float base){float d=max(0.,c.g-base);return d*smoothstep(1.7,4.2,d)*(1.-.92*c.a)*smoothstep(.22,.92,c.r)*.86;}
 void main(){
   vec4 w=levels[int(layer)];
   vec2 m=w.xy+(gl_FragCoord.xy/resolution-.5)*w.z;
@@ -245,23 +294,31 @@ void main(){
   vec3 local=normalAt(m),n=world*local;
   float top=-1.;
   frag=vec4(-1.,-30.,-30.,0.);
-  vec4 c=near(m,0.);
-  float lod=log2(max(1.,6.*s*float(textureSize(weatherMap,0).x)/w.z));
-  if(max(near(m,lod).r,c.r)>.004){
-    float turn=drift/R;mat3 spin=mat3(cos(turn),0.,sin(turn),0.,1.,0.,-sin(turn),0.,cos(turn));
-    vec3 home=spin*n;
+  vec4 c=near(m,0.,0.),u=near(m,0.,1.);
+  float base=u.a,lod=log2(max(1.,6.*s*float(textureSize(weatherMap,0).x)/w.z));
+  float turn=drift/R;mat3 spin=mat3(cos(turn),0.,sin(turn),0.,1.,0.,-sin(turn),0.,cos(turn));
+  vec3 home=spin*n;
+  if(max(near(m,lod,0.).r,c.r)>.004){
     float blur,d=shallow(home,c,texel,blur);
-    float body=core(c);
+    float body=core(c,base);
     vec3 lumps=noiseAt(home+.21,5.3,texel),knobs=noiseAt(home+.43,2.1,texel);
     // Thin edges are nearly clear, so the drawn outline lies a little farther out.
     float solid=d+blur*.8+.28;
     if(solid>0.){
       // Domes stand on the common base. The wider a cloud, the taller it grows.
-      float room=max(.3,min(c.g,mix(4.2,12.,smoothstep(.4,1.5,texel)))-BASE);
+      // Sheets fill the whole layer and stay flat. Heaps bulge.
+      float room=max(.15,min(c.g-base,mix(mix(3.2,8.,c.a),12.,smoothstep(.4,1.5,texel))));
       float dome=.40*sqrt(solid)+.34*solid;
-      top=BASE+room*(1.-exp(-dome*mix(1.,.62,c.a)/room))*(.72+.30*lumps.x+.12*knobs.x);
+      // Convection cells are domed in the middle and thin toward their seams.
+      float order=climate(lowMap,home,texel).a*2.-1.;
+      if(abs(order)>.02){
+        vec3 at=bent(home,texel);
+        room*=clamp(1.+order*(3.4*(noiseAt(at+.05,104.,texel).x-.703)+2.2*(noiseAt(at+.83,61.,texel).x-.703)),.3,1.5);
+      }
+      top=base+mix(room*(1.-exp(-dome/room))*(.72+.30*lumps.x+.12*knobs.x),
+        room*(1.-exp(-.85*solid))*(.90+.30*(lumps.x-.5)+.08*knobs.x),c.a);
     }
-    if(body>.05)top=max(top,BASE+body*(1.-smoothstep(4.,9.,texel)));
+    if(body>.05)top=max(top,base+body*(1.-smoothstep(4.,9.,texel)));
     // Deep cloud crowds with rising heads that grow out of the core.
     vec3 tear=(noiseAt(home,7.3,texel)-vec3(.703,.71,.5))*.42;
     float size=1.28;
@@ -269,9 +326,9 @@ void main(){
       // A size class appears once its clouds span about two texels.
       float shown=smoothstep(.30,.75,size*.46/texel);
       if(shown>0.){
-        vec3 p=home*R/size;ivec3 base=ivec3(floor(p));
+        vec3 p=home*R/size;ivec3 cell=ivec3(floor(p));
         for(int z=-1;z<=1;z++)for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
-          ivec3 id=base+ivec3(x,y,z);vec3 q;
+          ivec3 id=cell+ivec3(x,y,z);vec3 q;
           if(!resident(id,size,uint(31+o),q))continue;
           vec3 r=rnd3(id,uint(47+o));
           float radius=size*(.34+.44*r.x)*sqrt(shown);
@@ -279,26 +336,38 @@ void main(){
           float u=dot(d,d)/(radius*radius);
           if(u>=1.)continue;
           // World to local: the matrix is orthogonal.
-          vec4 k=near(project((q*spin)*world),max(0.,log2(size*.35/(texel*2.))));
-          float deep=core(k);
+          vec4 k=near(project((q*spin)*world),max(0.,log2(size*.35/(texel*2.))),0.);
+          float deep=core(k,base);
           if(deep<.4)continue;
-          float rise=min(deep*(.86+.16*r.z)+radius*(.3+1.1*r.z),k.g*1.12-BASE);
+          float rise=min(deep*(.86+.16*r.z)+radius*(.3+1.1*r.z),k.g*1.12-base);
           // Heads grow out of the cloud beneath them, never out of clear air.
           rise=min(rise,body+radius*1.3);
-          top=max(top,BASE+mix(body,rise,sqrt(1.-u)*shown));
+          top=max(top,base+mix(body,rise,sqrt(1.-u)*shown));
         }
       }
       size*=2.2;
     }
     frag.x=top;
   }
+  // The second slab of a column floats free of the ground: middle cloud, or an anvil.
+  if(u.r>.004){
+    float blur,d=middling(home,u,texel,blur),solid=d+blur*.8+.28;
+    if(solid>0.){
+      float thick=u.b*(1.-exp(-1.7*solid))*(.7+.45*noiseAt(home+.21,5.3,texel).x);
+      float foot_=max(u.g,base+.6)+.10*(noiseAt(home+.21,23.,texel).z-.5);
+      frag.y=foot_+max(.05,thick);frag.z=-(foot_-.25*thick);
+    }
+  }
   // Anvils are the thick part of the ice. They thin outward to a ragged edge.
   if(c.b>.55&&texel<9.){
     vec3 a=noiseAt(n,31.,texel),b=noiseAt(n+.6,8.,texel);
-    float thick=smoothstep(.66,1.02,c.b+(a.z-.5)*.34+(b.x-.6)*.16)*smoothstep(4.5,7.5,c.g)*(1.-smoothstep(4.,9.,texel));
+    vec4 air=climate(deepMap,home,20.),wet=climate(coverMap,home,20.);
+    float roof=min(13.3,air.b*16.);
+    float thick=smoothstep(.60,1.04,c.b+(a.z-.5)*.34+(b.x-.6)*.22)*smoothstep(4.5,7.5,roof)*smoothstep(.01,.10,wet.a)*(1.-smoothstep(4.,9.,texel));
     if(thick>.02){
-      float lid=10.7+1.1*(a.y-.5);
-      frag.y=lid+.35*sqrt(thick);frag.z=-(lid-2.1*thick*(.7+.6*b.y));
+      float lid=roof*.93-.3+1.1*(a.y-.5);
+      // Deep near the updraft, a thin fibrous sheet far from it.
+      frag.y=lid+.3*sqrt(thick);frag.z=-(lid-(.12+2.6*thick*thick*(.6+.7*b.y)));
     }
   }
 }`
@@ -315,7 +384,7 @@ void main(){
     int n=textureSize(rawMap,0).x/256;
     for(int j=0;j<n;j++)for(int i=0;i<n;i++){vec4 c=texelFetch(rawMap,ivec3(p*n+ivec2(i,j),0),0);best=max(best,max(c.x,c.y));}
     if(best>0.){
-      float size=best-BASE;
+      float size=best-LOWEST;
       best+=1.53*min(1.25,.36*size)+1.83*min(.34,.26*size)+2.4*min(.11,.13*size);
     }
   }else{
@@ -354,7 +423,7 @@ uniform sampler2DArray weatherMap;
 uniform sampler2D cirrusMap;
 uniform float layer,resolution,drift;
 out vec4 frag;
-vec4 near(vec2 m,float lod){vec4 w=levels[int(layer)];return textureLod(weatherMap,vec3((m-w.xy)/w.z+.5,0.),lod);}
+vec4 near(vec2 m,float lod,float side){vec4 w=levels[int(layer)];return textureLod(weatherMap,vec3((m-w.xy)/w.z+.5,side),lod);}
 void main(){
   vec4 w=levels[int(layer)];
   vec2 m=w.xy+(gl_FragCoord.xy/resolution-.5)*w.z;
@@ -362,9 +431,9 @@ void main(){
   vec3 n=world*normalAt(m);
   float turn=drift/R;mat3 spin=mat3(cos(turn),0.,sin(turn),0.,1.,0.,-sin(turn),0.,cos(turn));
   vec3 home=spin*n;
-  vec4 c=near(m,0.);
+  vec4 c=near(m,0.,0.),u=near(m,0.,1.);
   float ice=0.;
-  if(max(c.b,near(m,log2(max(1.,120.*s*resolution/w.z))).b)>.004){
+  if(max(c.b,near(m,log2(max(1.,120.*s*resolution/w.z)),0.).b)>.004){
     float size=92.;
     // Gusts bend every trail in a neighborhood together.
     vec3 bend=(noiseAt(home,260.,texel)-.5)*26.+(noiseAt(home+.2,70.,texel)-.5)*5.;
@@ -377,9 +446,9 @@ void main(){
         float width=size*(1.05+.75*r.x);
         vec3 d=(home-q)*R+bend*(size/92.);
         if(dot(d,d)>width*width*.36)continue;
-        float k=near(project((q*spin)*world),max(0.,log2(size*.35/texel))).b;
+        float k=near(project((q*spin)*world),max(0.,log2(size*.35/texel)),0.).b;
         if(k<.01||r.y>.25+k*1.7)continue;
-        vec3 ahead=windAt(q);float a=(r.z-.5)*.7;
+        vec3 ahead=windAt(q,true);float a=(r.z-.5)*.7;
         vec3 side=cross(q,ahead);vec3 u=ahead*cos(a)+side*sin(a);side=cross(q,u);
         vec2 uv=vec2(dot(d,u),dot(d,side)*(t.x<.5?-1.:1.)*(.85+.7*t.y))/width+.5;
         if(any(lessThan(uv,vec2(.004)))||any(greaterThan(uv,vec2(.996))))continue;
@@ -395,19 +464,28 @@ void main(){
     // A faint uneven haze of crystals fills the spaces inside a thick bank.
     vec3 a=noiseAt(home+bend/R,330.,texel),b=noiseAt(home+bend*2./R,90.,texel);
     ice+=1.25*smoothstep(.10,.9,c.b+(a.z-.5)*1.4+(b.z-.5)*1.1)*(.12+.75*b.x*b.x);
+    // Shallow convection curdles some of it into fine ripples.
+    float curd=smoothstep(.53,.66,noiseAt(home+.35,140.,texel).z);
+    if(curd>0.&&texel<.9){
+      vec3 at=home+((noiseAt(home,11.7,texel)-.5)*3.+bend*.3)/R;
+      float grain=(noiseAt(at,7.1,texel).x+noiseAt(at+.4,4.3,texel).x-1.406)*(.4+noiseAt(home+.8,29.,texel).x);
+      ice*=max(.3,1.+curd*grain*2.6*(1.-smoothstep(.3,.9,texel)));
+    }
     ice*=smoothstep(0.,.12,c.b+.04);
   }
   // Mean cover of the texel. It equals the clouds that a finer level would draw there.
-  float low=0.;
-  if(c.r>.003){float blur,d=shallow(home,c,texel,blur);low=share(d,blur);}
-  float deep=max(0.,c.g-BASE)*smoothstep(2.6,5.5,c.g)*smoothstep(.22,.92,c.r)*.86;
-  float height=max(deep,min(c.g-BASE,3.5)*(.25+.75*low));
-  frag=vec4(ice,low,height,1.);
+  float cover=0.,middle=0.,blur;
+  if(c.r>.003){float d=shallow(home,c,texel,blur);cover=share(d,blur);}
+  if(u.r>.003){float d=middling(home,u,texel,blur);middle=share(d,blur);}
+  float deep=max(0.,c.g-u.a);deep*=smoothstep(1.7,4.2,deep)*(1.-.92*c.a)*smoothstep(.22,.92,c.r)*.86;
+  float height=max(deep,min(c.g-u.a,3.5)*(.25+.75*cover)*step(.003,c.r));
+  height=mix(height,max(height,u.g+u.b-u.a),middle);
+  frag=vec4(ice,1.-(1.-cover)*(1.-middle*.93),height,u.a);
 }`
 
 // Lowest sunlit altitude above each point. Every pass doubles the distance searched.
 export const shade = `
-uniform sampler2DArray previous;
+uniform sampler2DArray previous,veilMap;
 uniform float layer,stride,first,final,reach;
 out vec4 frag;
 // Follow the great circle toward the Sun for d km.
@@ -432,7 +510,7 @@ void main(){
   float n=float(textureSize(previous,0).x);
   vec2 uv=gl_FragCoord.xy/n,m=w.xy+(uv-.5)*w.z;
   if(first>.5){vec4 f=textureLod(fieldMap,vec3(uv,layers[int(layer)]),0.);// Shallow, translucent cloud casts no hard shadow.
-    float top=max(f.x,f.z)+MIDDLE;frag=vec4(mix(-1.,top,smoothstep(.06,.4,top-BASE)),0.,0.,1.);return;}
+    float top=max(f.x,f.z)+MIDDLE,base=textureLod(veilMap,vec3(uv,layers[int(layer)]),0.).w;frag=vec4(mix(-1.,top,smoothstep(.06,.4,top-base)),0.,0.,1.);return;}
   vec2 here=texelFetch(previous,ivec3(gl_FragCoord.xy,layers[int(layer)]),0).xy;
   if(final>.5){
     // Occluders outside of this window come from the next larger one.

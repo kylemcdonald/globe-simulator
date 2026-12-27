@@ -89,9 +89,6 @@
         <option value="" disabled selected>Explore a city</option>
       </select>
       <div id="sliders"></div>
-      <label class="check"
-        ><input id="observed" type="checkbox" checked />Use frame cloud coverage</label
-      >
       <div class="actions">
         <button id="restore" data-icon="reset">Reset</button>
         <button id="save" data-icon="download">Save render</button>
@@ -160,9 +157,10 @@
       </div>
       <p>
         Explore a WebGL Earth through 13 photographs from ISS Expedition 72. Every view shows the same
-        Earth, with one atmosphere and one procedural cloud model. Control maps describe how much
-        cloud, how tall and of which type belongs in each place, and follow the photographs where
-        possible. Camera angles are fitted estimates. Select Compare to drag between images.
+        Earth, atmosphere and weather. The clouds grow from a global analysis of 10 March 2025:
+        moisture, instability, inversions and wind decide which kinds form in each place. They
+        differ from the clouds in the photographs, most of which were taken on other days. Camera angles
+        are fitted estimates. Select Compare to drag between images.
         Difference shows the absolute RGB difference, with closer matches appearing darker. Descent
         flies from orbit to a sandbar in the central Pacific. Drag or scroll at any moment to leave
         its path and explore. Any other place can be visited down to the water the same way.
@@ -189,11 +187,12 @@
         <dd>0</dd>
       </dl>
       <p class="credits">
-        Choose a city in Adjust to explore from 420 km with simulated weather and sunlight.
+        Choose a city in Adjust to explore from 420 km with illustrative sunlight.
         Additional terrain tiles load from EOX and EC JRC when available.
         Photographs and cloud masks from
         <a href="https://eol.jsc.nasa.gov/" target="_blank" rel="noreferrer">NASA JSC</a>. Orbit data via
-        <a href="https://wheretheiss.at/" target="_blank" rel="noreferrer">Where the ISS at?</a> Global
+        <a href="https://wheretheiss.at/" target="_blank" rel="noreferrer">Where the ISS at?</a> Weather analysis from
+        <a href="https://registry.opendata.aws/noaa-gfs-bdp-pds/" target="_blank" rel="noreferrer">NOAA GFS</a>. Global
         maps adapted from
         <a href="https://www.solarsystemscope.com/textures/" target="_blank" rel="noreferrer"
           >Solar System Scope</a

@@ -2,6 +2,8 @@ import { scenes, descent, clamp } from './scenes.js'
 import { createRenderer } from './renderer.js'
 import { LENGTH } from './flight.js'
 import { GrabCamera } from './grab.js'
+import { plan } from './travel.js'
+import { layout } from './camera.js'
 import { places } from './places.js'
 import { icon } from './icons.js'
 
@@ -40,6 +42,7 @@ const buttons = views.map((s, i) => {
   strip.append(el)
   return el
 })
+let first = true
 let engine,
   scene = views[start],
   index = start
@@ -53,6 +56,10 @@ let opts = {}
 // The flight uses elapsed as its position in time. Grabbing the view leaves its path.
 let free = false,
   tour = true
+// A flight between views, the Sun it has reached, and whether it was left on the way.
+let travel,
+  sun = views[start].sun,
+  astray = false
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
 const initialPlay =
   link.get('demo') === '1' ||
@@ -94,7 +101,7 @@ for (const [key, name, min, max, step, value, unit] of controls) {
     const v = Number($(key).value)
     if (key === 'moment') {
       elapsed = v * 1000
-      free = false
+      open()
     } else if (key === 'tilt') camera.turn(3, v)
     else if (key === 'roll') camera.turn(5, v)
     else opts[key] = v
@@ -119,8 +126,6 @@ function updateControls() {
     )
     el.previousElementSibling.value = (unit === '%' ? Math.round(100 * v) : +v.toFixed(2)) + unit
   }
-  $('observed').closest('label').hidden = !scene.id || camera.at[2] >= 4000
-  $('observed').checked = opts.guidance !== 0
 }
 function updateCaption() {
   const isWhole = !index && !scene.city
@@ -145,7 +150,7 @@ function updateCaption() {
   })
   $('frame-info').hidden = !index
   $('frame-info').innerHTML = scene.flight
-    ? 'The descent crosses the central Pacific to a sandbar placed near Caroline Island, from 487 km down to 8 m. It uses the same Earth, atmosphere and clouds as every other view. Its path, weather and sandbar were reconstructed from a reference video and do not record a real day.'
+    ? 'The descent crosses the central Pacific to a sandbar placed near Caroline Island, from 487 km down to 8 m. The clouds are the ones that the weather of 10 March 2025 grows there. The path and the sandbar were reconstructed from a reference video.'
     : !index
     ? ''
     : scene.caption +
@@ -171,7 +176,8 @@ function draw(output = false) {
   if (!engine) return
   const w = innerWidth,
     h = innerHeight
-  const region = !scene.flight && engine.regionAt(scene, camera.at)
+  const flying = scene.flight && !travel && !astray
+  const region = !flying && engine.regionAt(scene, camera.at)
   if (region && loadingRegion !== region) {
     loadingRegion = region
     engine
@@ -187,7 +193,7 @@ function draw(output = false) {
     height = Math.round(h * scale)
   if (canvas.width !== width) canvas.width = width
   if (canvas.height !== height) canvas.height = height
-  if (scene.flight) {
+  if (flying) {
     canvas.style.clipPath = ''
     const view = engine.fly(elapsed / 1000, { ...opts, live: !output, camera: free && camera.at })
     const at = free ? camera.at : engine.flightCamera(elapsed / 1000)
@@ -198,7 +204,7 @@ function draw(output = false) {
     strip.style.setProperty('--progress', elapsed / duration())
     return
   }
-  const view = camera.layout(w / h)
+  const view = travel?.view ?? camera.layout(w / h)
   $('position').textContent = degrees(camera.at[0], 'N', 'S') + '   ' + degrees(camera.at[1], 'E', 'W')
   if (!$('comparison').hidden) {
     canvas.style.clipPath =
@@ -208,12 +214,11 @@ function draw(output = false) {
       Math.max(0, (1 - (h / w) * scene.aspect) * 50) +
       '%)'
   } else canvas.style.clipPath = ''
-  if (index || scene.city)
+  if (!travel && !scene.flight && (index || scene.city))
     $('lens').querySelector('span').textContent =
       (camera.moved ? Math.round((36 * Math.max(1, w / h / scene.aspect)) / view.sensor) : scene.lens) + ' mm'
-  const explore = !playing && camera.moved
-  engine.stream(explore ? camera.at : null, view.sensor, requestDraw)
-  const blending = engine.render(scene, camera.at, { ...opts, ...view, explore, live: !output }, region)
+  engine.stream(!playing && !travel && camera.moved ? camera.at : null, view.sensor, requestDraw)
+  const blending = engine.render({ ...scene, sun }, camera.at, { ...opts, ...view, live: !output }, region)
   if (blending && !output) requestDraw()
   $('height').querySelector('span').textContent =
     altitude(camera.at[2])
@@ -256,7 +261,6 @@ function setPlaying(value) {
     setCompare(false)
     editor(false)
     lastTime = performance.now()
-    free = false
     if (elapsed >= duration() - 300 || (scene.flight && elapsed >= LENGTH * 1000)) elapsed = 0
   }
   icon($('play'), value ? 'pause' : 'play')
@@ -268,22 +272,74 @@ function setPlaying(value) {
 function reset() {
   pauseForInput()
   setCompare(false)
-  open()
+  const from = present()
   if (scene.flight) elapsed = 0
-  updateControls()
-  requestDraw()
+  depart(from)
 }
+// Put the camera of the open scene in place at once.
 function open() {
-  free = false
+  free = astray = false
+  travel = undefined
+  if (!scene.flight) sun = scene.sun
   camera.open(scene)
+}
+// What the camera shows now, as the start of a flight.
+function present() {
+  const onPath = scene.flight && !free && !travel && !astray
+  const aspect = innerWidth / innerHeight
+  if (onPath) return { at: engine.flightCamera(elapsed / 1000), sun: engine.flightSun(elapsed / 1000), sensor: () => engine.across(aspect) }
+  const { scene: s, base, lens, start } = camera
+  const held = travel?.view.sensor
+  return {
+    at: camera.at.slice(),
+    sun: scene.flight && !travel && !astray ? engine.flightSun(elapsed / 1000) : sun,
+    sensor: (height) => held ?? (lens ? lens(aspect) : layout(s, base, height, aspect, start).sensor),
+  }
+}
+// Fly from the present view to the open scene.
+function depart(from = present(), arrive = () => {}) {
+  if (calm) {
+    open()
+    updateControls()
+    draw()
+    return arrive()
+  }
+  const aspect = innerWidth / innerHeight
+  const to = scene.flight
+    ? { at: engine.flightCamera(elapsed / 1000), sun: engine.flightSun(elapsed / 1000), sensor: () => engine.across(aspect) }
+    : { at: scene.camera, sun: scene.sun, sensor: (height) => layout(scene, scene.camera, height, aspect).sensor }
+  free = astray = false
+  travel = { ...plan(from, to), start: performance.now(), arrive }
+  advance(travel.start)
+}
+function advance(now) {
+  const k = (now - travel.start) / travel.duration
+  if (k >= 1) {
+    const { arrive } = travel
+    open()
+    updateControls()
+    requestDraw()
+    arrive()
+    return
+  }
+  const step = travel.at(k)
+  sun = step.sun
+  camera.open(scene, step.camera, { start: step.sensor })
+  travel.view = { sensor: step.sensor, offset: layout(scene, step.camera, step.camera[2], innerWidth / innerHeight).offset }
+  draw()
 }
 // Runs before each drag, wheel step or pinch.
 function grab() {
   if (!$('editor').hidden && innerWidth < 760) editor(false)
   setCompare(false)
   pauseForInput()
-  if (scene.flight && !free) {
-    camera.open(scene, engine.flightCamera(elapsed / 1000), engine.across)
+  if (travel) {
+    // Stay where the flight was interrupted, with its light.
+    travel = undefined
+    astray = true
+    camera.moved = true
+  } else if (scene.flight && !free && !astray) {
+    camera.open(scene, engine.flightCamera(elapsed / 1000), { lens: engine.across })
     free = true
   }
 }
@@ -296,27 +352,42 @@ function pauseForInput() {
 async function select(i, auto = false, place) {
   if (!engine) return
   if (!auto) pauseForInput()
+  const cut = !scene || first || !$('comparison').hidden
   const token = ++sequence
   const compare = !$('comparison').hidden
   const next = (i + views.length) % views.length
   const s = place || views[next]
-  elapsed = 0
   try {
-    if (!s.flight) await engine.prepare(s, engine.regionAt(s, s.camera))
+    const ready = s.flight ? undefined : engine.prepare(s, engine.regionAt(s, s.camera))
+    if (cut) await ready
+    else ready?.then(requestDraw, fail)
     if (token !== sequence) return
+    const from = cut ? undefined : present()
+    if (from) from.sun = [from.sun[0], from.sun[1] + (opts.sun || 0)]
     elapsed = 0
     tour = auto
     index = next
     scene = s
-    open()
-    engine.forget()
+    opts = {}
     loadingRegion = scene.region || ''
-    opts = scene.city ? { clouds: scene.clouds } : {}
-    setCompare(compare)
-    updateCaption()
-    draw()
-    lastTime = performance.now()
-    setPlaying(s.flight && !auto ? !calm : playing)
+    const settle = () => {
+      lastTime = performance.now()
+      if (s.flight && !auto) setPlaying(!calm)
+    }
+    if (cut) {
+      open()
+      engine.forget()
+      setCompare(compare)
+      updateCaption()
+      draw()
+      settle()
+      setPlaying(playing)
+    } else {
+      updateCaption()
+      setPlaying(playing)
+      depart(from, settle)
+    }
+    first = false
   } catch (error) {
     fail(error)
   }
@@ -326,7 +397,8 @@ function duration() {
   return scene.flight ? LENGTH * 1000 + 2600 : index === 0 ? 15000 : 9500
 }
 function animate(time) {
-  if (playing && !document.hidden) {
+  if (travel) advance(time)
+  else if (playing && !document.hidden) {
     const dt = clamp(time - lastTime, 0, 150)
     elapsed += dt
     strip.style.setProperty('--progress', elapsed / duration())
@@ -360,6 +432,11 @@ function togglePlay() {
   ) {
     select(0, true)
   }
+  if (scene.flight && !playing && (free || astray)) {
+    // Return to the path before continuing along it.
+    depart(undefined, () => setPlaying(true))
+    return
+  }
   setPlaying(!playing)
 }
 function zoom(delta, x, y) {
@@ -376,10 +453,6 @@ $('forward').onclick = () => select(index + 1)
 $('compare').onclick = () => setCompare($('comparison').hidden)
 $('difference').onclick = () => showDifference(!$('viewer').classList.contains('diff'))
 $('wipe').oninput = () => $('viewer').style.setProperty('--wipe', $('wipe').value / 10 + '%')
-$('observed').onchange = () => {
-  opts.guidance = +$('observed').checked
-  requestDraw()
-}
 $('adjust').onclick = () => editor($('editor').hidden)
 $('close').onclick = () => editor(false)
 $('info').onclick = () => {
@@ -390,7 +463,7 @@ $('info').onclick = () => {
 $('dismiss').onclick = () => $('about').close()
 $('show').onclick = () => clean(false)
 $('restore').onclick = () => {
-  opts = scene.city ? { clouds: scene.clouds } : {}
+  opts = {}
   reset()
 }
 $('save').onclick = () => {
@@ -476,6 +549,36 @@ function fail(error) {
   $('loader').querySelector('progress').hidden = true
   $('loader').querySelector('span').textContent = error.message
 }
+// Dragging the view clears the screen. The controls return when the pointer comes to an
+// edge, where they live, or when the keyboard reaches one of them.
+let pressed
+const quiet = (value) => page.classList.toggle('quiet', value)
+const atEdge = ({ clientX: x, clientY: y }) => {
+  const near = clamp(Math.min(innerWidth, innerHeight) * 0.11, 56, 110)
+  return x < near || y < near || x > innerWidth - near || y > innerHeight - near
+}
+canvas.addEventListener('pointerdown', (e) => (pressed = [e.clientX, e.clientY, e.pointerId]))
+addEventListener(
+  'pointermove',
+  (e) => {
+    if (pressed && e.buttons) {
+      if (e.pointerId === pressed[2] && Math.hypot(e.clientX - pressed[0], e.clientY - pressed[1]) > 4) quiet(true)
+    } else if (e.pointerType !== 'touch' && atEdge(e)) quiet(false)
+  },
+  true,
+)
+addEventListener(
+  'pointerup',
+  (e) => {
+    // A finger cannot hover. A tap brings the controls back instead.
+    const still = pressed && Math.hypot(e.clientX - pressed[0], e.clientY - pressed[1]) < 5
+    if (e.pointerType === 'touch' && still) quiet(false)
+    pressed = undefined
+  },
+  true,
+)
+addEventListener('pointercancel', () => (pressed = undefined), true)
+page.addEventListener('focusin', (e) => e.target.matches(':focus-visible') && quiet(false))
 const camera = new GrabCamera({
   canvas,
   probe: (...args) => engine?.probe(...args) ?? -1,

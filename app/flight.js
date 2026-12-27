@@ -1,5 +1,5 @@
-// Camera path, Sun and film recovered from the reference flight. The weather along it
-// is part of the shared control maps, built by scripts/controls.py. The first ten
+// Camera path and Sun recovered from the reference flight. The clouds along it are the
+// ones that the weather of the whole Earth grows there. The first ten
 // seconds were bundle-adjusted from tracked clouds and the curved limb, the
 // rest triangulated from towers, the horizon and the sandbar.
 export const R = 6371
@@ -16,8 +16,6 @@ const PITCH = [22.76, 20.44, 18.08, 15.97, 14.04, 12.5, 11.2, 10.18, 9.27, 8.85,
 const YAW = [-1.0, -0.1, 0.3, 0.2, 0.15, 0.06, -0.1, -0.3, -0.45, -0.5, -0.35, -0.15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 // The Sun's center in reference pixels. It drops behind the horizon at the end.
 const SUN = [[174, -8], [203, 23], [245, 55], [279, 80], [310, 102], [338, 118], [366, 133], [391, 144], [411, 157], [432, 172], [453, 181], [470, 191], [486, 203], [503, 211], [514, 219], [525, 226], [536, 233], [547, 240], [557, 246], [566, 250], [573, 253], [579, 257], [581, 264], [582, 275], [583, 288], [583, 303], [583, 318]]
-const HAZE = [0.55, 0.55, 0.55, 0.55, 0.56, 0.58, 0.62, 0.68, 0.76, 0.86, 1.05, 1.2, 1.4, 1.6, 1.8, 1.9, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
-const EXPOSURE = [-1.75, -1.75, -1.75, -1.75, -1.75, -1.75, -1.7, -1.65, -1.55, -1.45, -1.3, -1.15, -0.95, -0.8, -0.7, -0.65, -0.6, -0.6, -0.55, -0.5, -0.4, -0.3, -0.15, 0.05, 0.2, 0.3, 0.3]
 
 function spline(v, t) {
   const n = v.length - 1
@@ -58,17 +56,6 @@ const suns = SUN.map(([px, py], t) => {
   const n = Math.hypot(...d)
   return [Math.asin(d[1] / n) / deg, Math.atan2(d[0], d[2]) / deg]
 })
-// Linear display response fitted to block averages of the reference at 26 instants.
-const ORBIT = [0.97, 0.08, 0.1, 0, 0.94, 0.05, 0.02, -0.03, 0.74]
-const SURFACE = [0.99, 0.11, 0.04, 0, 0.935, 0.05, -0.025, -0.065, 0.7]
-// Exposure after the film curve, in stops, from the same fit.
-const GAIN = [0.44, 0.38, 0.35, 0.35, 0.36, 0.38, 0.36, 0.3, 0.28, 0.32, 0.3, 0.32, 0.35, 0.1, -0.05, -0.3, -0.25, 0, 0.3, 0.33, 0.12, -0.05, 0.05, 0.5, 0.8, 1.1, 1.1]
-function response(h, t) {
-  const gain = 2 ** spline(GAIN, t)
-  const u = Math.max(0, Math.min(1, Math.log(h / 9) / Math.log(24 / 9)))
-  const s = u * u * (3 - 2 * u)
-  return SURFACE.map((v, i) => gain * (v + (ORBIT[i] - v) * s))
-}
 export function flight(t, look = [0, 0]) {
   t = Math.max(0, Math.min(LENGTH, t))
   const [x, z, h, pitch, yaw] = path(t)
@@ -77,9 +64,6 @@ export function flight(t, look = [0, 0]) {
     ...camera(x, z, h, pitch + look[1], yaw + look[0]),
     yaw: (yaw + look[0]) * deg,
     sun: [Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az)],
-    exposure: spline(EXPOSURE, t),
-    haze: spline(HAZE, t),
-    response: response(h, t),
     lens: HALF,
   }
 }
