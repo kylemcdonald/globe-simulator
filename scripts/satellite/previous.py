@@ -14,7 +14,7 @@ from playwright.sync_api import sync_playwright
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 from check import browser_options, launch
 
-BASELINE = "b45b60bc12e33a35805c3a7ad0d92c8a39a21a1a"
+BASELINE = "7977e6cb8b1264a28b0a48dbf2a20806660ebc68"
 
 
 def install(args):
@@ -37,10 +37,12 @@ def install(args):
         with sync_playwright() as p:
             browser, page = launch(p, args)
             page.goto(args.url.rstrip("/") + "/renderer.js")
-            # Intercept only the two files that implemented the old visual model.
+            # Intercept only the files that implemented the old visual model.
             # Both versions get identical input data and the same evaluation harness.
             for name, kind in [
                 ("renderer.js", "text/javascript"),
+                ("detail.js", "text/javascript"),
+                ("detail.glsl", "text/plain"),
                 ("clouds.frag", "text/plain"),
             ]:
                 content = subprocess.check_output(

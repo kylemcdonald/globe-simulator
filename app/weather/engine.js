@@ -138,7 +138,10 @@ export async function engine(canvas, refresh, stage) {
   const sun = [cos(longitude) * cos(decl), sin(longitude) * cos(decl), sin(decl)]
   gl.uniform3fv(loc('sun'), sun)
   const uniforms = Object.fromEntries(
-    ['mode', 'axes', 'pixel', 'size', 'generation', 'slots[0]', 'shift'].map((x) => [x, loc(x)]),
+    ['mode', 'axes', 'pixel', 'size', 'generation', 'slots[0]', 'shift', 'offsetKm'].map((x) => [
+      x,
+      loc(x),
+    ]),
   )
   if (gl.getError()) throw Error('Could not allocate weather textures.')
   const slots = Array(32).fill(null)
@@ -210,7 +213,7 @@ export async function engine(canvas, refresh, stage) {
     for (const [k, c] of requests) if (!wanted.has(k)) c.abort()
     pump()
   }
-  function draw({ lon, lat, span, mode, detail, seed }) {
+  function draw({ lon, lat, span, mode, detail, seed, east = 0, north = 0 }) {
     const p = project(lon, lat)
     const axes = basis(lon, lat)
     const px = span / canvas.height
@@ -227,6 +230,7 @@ export async function engine(canvas, refresh, stage) {
     if (fading) refresh()
     gl.uniform3fv(uniforms['slots[0]'], meta)
     gl.uniformMatrix3fv(uniforms.axes, false, axes.flat())
+    gl.uniform2f(uniforms.offsetKm, east, north)
     gl.uniform1f(uniforms.pixel, px)
     gl.uniform2f(uniforms.size, canvas.width, canvas.height)
     gl.uniform1f(uniforms.generation, detail)

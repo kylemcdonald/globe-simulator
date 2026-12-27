@@ -11,7 +11,7 @@ uniform sampler2DArray tiles;
 uniform sampler3D grain;
 uniform mat3 axes;
 uniform vec3 sun;
-uniform vec2 size;
+uniform vec2 size,offsetKm;
 uniform float pixel, generation;
 uniform vec3 slots[32];
 uniform int mode;
@@ -69,37 +69,49 @@ vec4 abi(vec2 uv,float footprint) {
 // Use the same normalized detail statistics as Cloud lab. Crossfade three
 // fixed Cartesian planes on the sphere so neither poles nor a longitude
 // seam can stretch or restart the texture.
-vec4 samples(vec3 p,vec3 w,float footprint,float heaps) {
-    return w.x*pattern(p.yz,footprint,shift,heaps)+w.y*pattern(p.zx,footprint,shift.yx,heaps)
-          +w.z*pattern(p.xy,footprint,shift*1.3,heaps);
+vec4 samples(vec3 p,vec3 w,float footprint) {
+    return w.x*pattern(p.yz,footprint,shift)+w.y*pattern(p.zx,footprint,shift.yx)
+          +w.z*pattern(p.xy,footprint,shift*1.3);
 }
-float ridges(vec3 p,vec3 w,float footprint,vec2 warp) {
-    return w.x*clefts(p.yz+warp,footprint,shift)+w.y*clefts(p.zx+warp,footprint,shift.yx)
-           +w.z*clefts(p.xy+warp,footprint,shift*1.3);
+// A smooth random field measured in Earth-fixed kilometers. Evaluate it
+// at several wavelengths to vary the spacing of cloud masses.
+float swell(vec3 v){
+    vec3 f=fract(v);
+    return noise(floor(v)+.5+f*f*(3.-2.*f))*.83;
 }
 float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,float strength) {
     float mean=met.g,sigma=met.b*.20,skew=(met.a-.5)*4.;
     float cover=mix(ramp(.17,.62,mean),mask,.26);
-    vec3 a=abs(p/R);
-    vec3 w=normalize(a*a*a*a);
     vec3 q=p+vec3(shift,shift.x*.7);
-    // Intermediate scales where the remote observations are less resolved.
     float amount=1.-ramp(.8,5.,foot);
-    float broad=.85*noise(q*.13)+.60*noise(q*.34)+.39*noise(q*.77);
+    float broad=.87*swell(q*.104)+.56*swell(q*.291);
     float fullness=ramp(.13,.37,mean)*(1.-ramp(.70,1.,mean));
-    mean+=broad*(.078*coarse+.007)*fullness*amount*strength;
+    mean+=broad*(.048*coarse+.005)*fullness*amount*strength;
     float fine=(1.-ramp(.095,.51,foot))*strength;
     if(fine<.001)return mean;
-    float heaps=scattered(skew,sigma,ice);
-    vec4 patches=samples(p,w,foot,heaps);
-    float v=weatherDetail(patches,mean,sigma,ice,skew,cover);
-    float deck=(1.-ramp(-.46,.11,skew))*(1.-ice);
-    if(deck>.01){
-        float cell=ridges(p,w,foot,.058*patches.rb);
-        v=mix(v,.78*v+1.05*cell,deck);
+    vec3 a=abs(p/R);
+    vec3 w=normalize(a*a*a*a);
+    vec4 patches=samples(p,w,foot);
+    float small=weatherDetail(patches,mean,sigma,ice,skew,cover);
+    vec3 warp=vec3(swell(q*.67),swell(q.zxy*.57),swell(q.yzx*.62));
+    vec3 pos=q+.16*warp+.045*patches.yzw;
+    float body=.65*swell(pos*.81)+.57*swell(pos.yzx*1.53)+.39*swell(pos.zxy*3.30);
+    float deck=cellsInDeck(skew,ice,cover)*(1.-coarse);
+    if(deck>.01) {
+        vec3 a=pos+.156*warp+.056*patches.zxy;
+        vec3 cells=vec3(clefts(a.yz,foot,shift),clefts(a.zx,foot,shift.yx),clefts(a.xy,foot,shift*1.3));
+        body=mix(body,.39*body+1.25*dot(w,cells),deck);
     }
-    v+=.17*noise(q*.82);
-    return cloudLight(mean,sigma,ice,cover,v*fine,fine,heaps);
+    // Outside visible coverage, let broader swells carry the structure.
+    if (coarse>.002) {
+        float low=.77*swell(pos*.34)+.52*swell(pos.yzx*.76)+.19*swell(pos.zxy*1.59);
+        body=mix(body,low,.84*coarse);
+        small*=1.-.45*coarse;
+    }
+    float lum=cloudLight(mean,sigma,ice,cover,skew,body,small,fine);
+    float off=swell((pos+.46*sun)*.81);
+    float side=(swell(pos*.81)-off)*.066*(1.-.58*deck);
+    return lum + fine*side*ramp(.22,.47,lum)*(1.-ice*.76);
 }
 
 vec3 space(vec2 frag,float r) {
@@ -112,7 +124,7 @@ vec3 space(vec2 frag,float r) {
 }
 
 void main() {
-    vec2 xy=(gl_FragCoord.xy-size*.5)*(pixel/R);
+    vec2 xy=((gl_FragCoord.xy-size*.5)*pixel+offsetKm)/R;
     float r=length(xy);
     float edge=pixel/R;
     float z=sqrt(max(0.,1.-r*r));
@@ -152,7 +164,7 @@ void main() {
     float albedo=max(0.,(obs.r-clear)/(1.-clear));
     albedo=mix(albedo,albedo*mask,.69*(1.-sea));
     float measured=mix((obs.g-.13)/.87,albedo,day);
-    vec4 fallback=vec4(0.,.13+.87*other.r,.055+.235*sin(PI*other.r),.59-.23*other.r);
+    vec4 fallback=vec4(0.,.13+.87*other.r,.015+.108*sin(PI*other.r),.59-.23*other.r);
     vec4 met=mix(fallback,obs,g);
     float distant=mix(other.r,measured,g);
     float fine=1.-ramp(.36,1.97,foot);
@@ -168,19 +180,19 @@ void main() {
     // Daylight color composite on the Earth albedo map. Closer to the
     // surface, transition to the marine palette used by the reference study.
     float h=pow(max(0.,dot(n,normalize(axes[2]+sun))),265.);
-    vec3 ocean=mix(vec3(.023,.090,.172),vec3(.103,.133,.181),zoom);
+    vec3 ocean=mix(vec3(.023,.090,.172),vec3(.148,.168,.222),zoom);
     ocean+=vec3(.11,.127,.14)*h*(1.-.77*zoom);
     ocean+=max(vec3(0.),ground-vec3(.14,.25,.48))*vec3(.26,.42,.31);
     vec3 land=ground*vec3(.85,.86,.86)*(1.+.47*dot(props.rg-.5,vec2(.56,-.83)));
     vec3 base=mix(land,ocean,sea);
     if(foot<1.){
         vec3 p=n*R+vec3(shift,9.);
-        float fineGround=(.012*noise(p*1.6)+.007*noise(p*12.))*(1.-ramp(.03,.8,foot));
+        float fineGround=(.004*noise(p*1.6)+.003*noise(p*12.))*(1.-ramp(.03,.8,foot));
         base+=fineGround*mix(2.,.46,sea);
-        base+=.008*noise(p*57.)*(1.-ramp(.012,.056,foot));
+        base+=.005*noise(p*57.)*(1.-ramp(.012,.056,foot));
     }
     float cap=ramp(.78,1.,y);
-    vec3 white=mix(vec3(.97,.983,1.),vec3(1.),cap);
+    vec3 white=mix(vec3(.984,.984,.994),vec3(1.),cap);
     // Approximate cloud relief with the directional slope and a shadow
     // displaced down-Sun by the retrieved top height.
     vec2 gradient=vec2(dFdx(y),dFdy(y));
@@ -191,9 +203,20 @@ void main() {
     vec3 shadowUV=goes(sunward);
     float up=abi(shadowUV.xy,foot).g;
     float shade=g*day*ramp(.21,.76,up)*(1.-ramp(.15,.58,y));
-    base*=1.-.39*shade;
+    base*=1.-.63*shade;
+    if (foot<1. && day>.01 && generation>.01){
+        vec3 lightDir=sun-n*mu;
+        vec2 uvA=goes(normalize(n+lightDir*.0010)).xy;
+        vec2 delta=uvA-fixedGrid.xy;
+        float ahead=abi(fixedGrid.xy+.20*delta,foot).g;
+        float behind=abi(fixedGrid.xy-.20*delta,foot).g;
+        float slope=clamp(behind-ahead,-.38,.38);
+        float edge=(1.-ramp(.09,1.,foot))*day*g*generation;
+        white+=vec3(1.,.92,.87)*(.306*slope*edge);
+        base*=1.-.21*edge*ramp(.38,.72,ahead)*(1.-ramp(.16,.42,y));
+    }
     vec3 rgb=mix(base,white,opacity);
-    rgb-=.056*clamp(ridge,-1.,1.)*ramp(.14,.55,y);
+    rgb-=.047*clamp(ridge,-1.,1.)*ramp(.14,.55,y);
     // Night coverage remains legible in cool reflected light.
     float sunlight=ramp(-.20,.38,mu);
     vec3 ambient=mix(vec3(.44,.54,.69),vec3(1.),sunlight);

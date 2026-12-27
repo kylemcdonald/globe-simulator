@@ -47,25 +47,31 @@ vec4 noise3(vec3 p) {
 }
 #include <detail>
 
+float swell(vec3 p) {
+    vec3 v=p+seed;
+    vec3 f=fract(v);
+    return (textureLod(field,(floor(v)+.5+f*f*(3.-2.*f))/64.,0.).r-.5)*5.28;
+}
+
 float luminance(vec2 p,float footprint,vec4 state,vec4 layer,out float v) {
     vec2 axis=lookup(2,p).xy*2.-1.;
     float sigma=state.g*.20;
     float skew=(state.a-.5)*4.;
-    vec4 drift=noise3(vec3(p*.81,21.));
-    vec2 q=p+.034*drift.xy;
-    float heaps=scattered(skew,sigma,layer.b);
-    vec4 patches=pattern(q,footprint,seed.xy,heaps);
-    // Stretch optical streaks along the local structure tensor. Only the
-    // displacement is rotated, so changes in orientation never tear the image.
+    vec4 drift=noise3(vec3(p*.66,21.));
+    vec4 patches=pattern(p+.038*drift.xy,footprint,seed.xy);
     vec2 oriented=mat2(axis.x,axis.y,axis.y,-axis.x)*drift.zw;
-    float ribbons=noise3(vec3(p*2.5+.38*oriented,15.)).g;
-    v=weatherDetail(patches,state.r,sigma,layer.b,skew,layer.a);
-    v=mix(v,ribbons,layer.b*.27)+.16*drift.z;
-    float water=(1.-smoothstep(-.46,.11,skew))*(1.-layer.b);
-    float cells=clefts(p+.074*drift.xy+.046*patches.rb,footprint,seed.zx);
-    v=mix(v,.78*v+1.05*cells,water);
-    v*=detail;
-    return cloudLight(state.r,sigma,layer.b,layer.a,v,detail,heaps);
+    vec3 pos=vec3(p+.16*drift.xy+.045*patches.yw+.13*oriented,12.+.19*drift.z);
+    float body=.65*swell(pos*.81)+.57*swell(pos.yzx*1.53)+.39*swell(pos.zxy*3.30);
+    float deck=cellsInDeck(skew,layer.b,layer.a);
+    if(deck>.01){
+        float cell=clefts(pos.xy+.158*drift.xy+.056*patches.zw+.064*noise3(vec3(p*2.1,33.)).xy,footprint,seed.zx);
+        body=mix(body,.34*body+1.35*cell,deck);
+    }
+    float small=weatherDetail(patches,state.r,sigma,layer.b,skew,layer.a);
+    float lum=cloudLight(state.r,sigma,layer.b,layer.a,skew,body,small,detail);
+    float side=swell(pos*.81)-swell((pos+.46*light)*.81);
+    v=detail*(body+.48*small);
+    return lum+.054*detail*side*(1.-.60*deck)*smoothstep(.22,.47,lum)*(1.-.76*layer.b);
 }
 
 // Both views use the same optical depth, top altitude, thickness and albedo.
@@ -84,7 +90,7 @@ vec4 cloud(vec2 p,float footprint) {
     float sharpen=smoothstep(.20,.36,state.g);
     bright+=detail*.058*sharpen*(bright-.38);
     float highContrast=smoothstep(.015,.05,state.g*.2);
-    lum=bright+(lum-state.r-1.80*bias)*mix(1.,gain,detail*(.15+.59*highContrast));
+    lum=bright+(lum-state.r-1.06*bias)*mix(1.,gain,detail*(.14+.37*highContrast));
     lum=clamp(lum,.127,.997);
     float ice=layer.b;
     float thick=layer.g;
