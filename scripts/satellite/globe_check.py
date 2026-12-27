@@ -17,9 +17,12 @@ def run(page, url):
     page.set_default_timeout(35000)
     page.emulate_media(reduced_motion="reduce")
     tiles = set()
+    shader_requests = {}
 
     def record(response):
         name = urlsplit(response.url).path.split("/")[-1]
+        if name in ("globe.frag", "detail.glsl"):
+            shader_requests[name] = response.request.all_headers().get("cache-control")
         if name.startswith(("32-", "8-")) and response.status == 200:
             tiles.add(name.split("-")[0])
 
@@ -51,6 +54,12 @@ def run(page, url):
 
     page.goto(url)
     initial = idle()
+    # Chromium sends no-cache on the wire for fetch(cache: 'no-store').
+    # Both halves of the program must bypass old, still-fresh responses.
+    assert shader_requests == {
+        "globe.frag": "no-cache",
+        "detail.glsl": "no-cache",
+    }, shader_requests
     assert page.inner_text("#sensor") == "GOES-18"
     assert page.inner_text("#kind") == "Visible composite"
 

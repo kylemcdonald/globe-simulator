@@ -13,9 +13,11 @@ export async function detailField(gl, program, unit) {
   gl.uniform1i(gl.getUniformLocation(program, 'structure'), unit)
 }
 export async function source(url) {
+  // The fragment and its include are a single program. Bypass previously
+  // cached responses for both so their function signatures stay in sync.
   const parts = await Promise.all(
     [url, new URL('detail.glsl', import.meta.url)].map(async (file) => {
-      const response = await fetch(file)
+      const response = await fetch(file, { cache: 'no-store' })
       if (!response.ok) throw new Error('Could not load shader ' + file.pathname)
       return response.text()
     }),

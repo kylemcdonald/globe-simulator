@@ -1,5 +1,5 @@
-import { comparisons } from './compare.js'
-import { basis, clamp, D, dot, engine, R } from './engine.js'
+import { comparisons } from './compare.js?v=2'
+import { basis, clamp, D, dot, engine, R } from './engine.js?v=2'
 
 const $ = (id) => document.getElementById(id)
 const canvas = $('atlas'),

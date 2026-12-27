@@ -17,6 +17,7 @@ class Handler(SimpleHTTPRequestHandler):
     extensions_map: ClassVar[dict[str, str]] = {
         **SimpleHTTPRequestHandler.extensions_map,
         ".frag": "text/plain",
+        ".glsl": "text/plain",
         ".js": "text/javascript",
         ".webp": "image/webp",
     }
@@ -25,7 +26,10 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_error(404)
 
     def end_headers(self):
-        if self.path.startswith(("/assets/", "/photos/", "/thumbs/", "/controls/")):
+        path = self.path.partition("?")[0]
+        if path.endswith((".frag", ".glsl")):
+            self.send_header("Cache-Control", "no-store")
+        elif path.startswith(("/assets/", "/photos/", "/thumbs/", "/controls/")):
             self.send_header("Cache-Control", "private, max-age=3600")
         else:
             self.send_header("Cache-Control", "no-cache")

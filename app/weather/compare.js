@@ -1,4 +1,4 @@
-import { basis, clamp, D, dot, R } from './engine.js'
+import { basis, clamp, D, dot, R } from './engine.js?v=2'
 
 const $ = (id) => document.getElementById(id)
 const url = (name) => new URL('./maps/passes/' + name, import.meta.url)
