@@ -53,7 +53,8 @@ float luminance(vec2 p,float footprint,vec4 state,vec4 layer,out float v) {
     float skew=(state.a-.5)*4.;
     vec4 drift=noise3(vec3(p*.81,21.));
     vec2 q=p+.034*drift.xy;
-    vec4 patches=pattern(q,footprint,seed.xy);
+    float heaps=scattered(skew,sigma,layer.b);
+    vec4 patches=pattern(q,footprint,seed.xy,heaps);
     // Stretch optical streaks along the local structure tensor. Only the
     // displacement is rotated, so changes in orientation never tear the image.
     vec2 oriented=mat2(axis.x,axis.y,axis.y,-axis.x)*drift.zw;
@@ -64,7 +65,7 @@ float luminance(vec2 p,float footprint,vec4 state,vec4 layer,out float v) {
     float cells=clefts(p+.074*drift.xy+.046*patches.rb,footprint,seed.zx);
     v=mix(v,.78*v+1.05*cells,water);
     v*=detail;
-    return cloudLight(state.r,sigma,layer.b,layer.a,v,detail);
+    return cloudLight(state.r,sigma,layer.b,layer.a,v,detail,heaps);
 }
 
 // Both views use the same optical depth, top altitude, thickness and albedo.

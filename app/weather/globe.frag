@@ -69,9 +69,9 @@ vec4 abi(vec2 uv,float footprint) {
 // Use the same normalized detail statistics as Cloud lab. Crossfade three
 // fixed Cartesian planes on the sphere so neither poles nor a longitude
 // seam can stretch or restart the texture.
-vec4 samples(vec3 p,vec3 w,float footprint) {
-    return w.x*pattern(p.yz,footprint,shift)+w.y*pattern(p.zx,footprint,shift.yx)
-          +w.z*pattern(p.xy,footprint,shift*1.3);
+vec4 samples(vec3 p,vec3 w,float footprint,float heaps) {
+    return w.x*pattern(p.yz,footprint,shift,heaps)+w.y*pattern(p.zx,footprint,shift.yx,heaps)
+          +w.z*pattern(p.xy,footprint,shift*1.3,heaps);
 }
 float ridges(vec3 p,vec3 w,float footprint,vec2 warp) {
     return w.x*clefts(p.yz+warp,footprint,shift)+w.y*clefts(p.zx+warp,footprint,shift.yx)
@@ -90,7 +90,8 @@ float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,flo
     mean+=broad*(.078*coarse+.007)*fullness*amount*strength;
     float fine=(1.-ramp(.095,.51,foot))*strength;
     if(fine<.001)return mean;
-    vec4 patches=samples(p,w,foot);
+    float heaps=scattered(skew,sigma,ice);
+    vec4 patches=samples(p,w,foot,heaps);
     float v=weatherDetail(patches,mean,sigma,ice,skew,cover);
     float deck=(1.-ramp(-.46,.11,skew))*(1.-ice);
     if(deck>.01){
@@ -98,7 +99,7 @@ float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,flo
         v=mix(v,.78*v+1.05*cell,deck);
     }
     v+=.17*noise(q*.82);
-    return cloudLight(mean,sigma,ice,cover,v*fine,fine);
+    return cloudLight(mean,sigma,ice,cover,v*fine,fine,heaps);
 }
 
 vec3 space(vec2 frag,float r) {
