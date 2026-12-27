@@ -46,8 +46,14 @@ const names = {
   clouds: 'Cumulus line',
   fallstreak: 'Coastal veil',
   bank: 'Coastal bank',
+  polynesia1: 'Clear ocean',
+  polynesia2: 'Bright clusters',
+  polynesia3: 'Sparse cumulus',
+  polynesia4: 'Gap between veils',
+  gulf1: 'Overcast cells',
+  gulf2: 'High cloud bank',
 }
-const parts = { train: 'Training', dev: 'Validation', test: 'Held out' }
+const parts = { train: 'Training', dev: 'Validation', test: 'Held out', audit: 'New pass' }
 const tips = [
   '500 m at nadir',
   'Height + motion',
@@ -284,8 +290,11 @@ function reset() {
 
 function scoreTable() {
   if (!scene || !results) return
+  const group = subset !== 'current'
+  const scores = group ? results[subset] : results.scenes[scene.key]
+  $('scores').hidden = !scores
+  if (!scores) return
   selected('subset', subset)
-  const scores = subset === 'test' ? results.test : results.scenes[scene.key]
   const body = $('scores').querySelector('tbody')
   body.replaceChildren()
   for (const [name, label] of Object.entries({
@@ -299,7 +308,7 @@ function scoreTable() {
     for (const value of [label, s.mae1k.toFixed(1), s.r1k.toFixed(2), s.contrast_error.toFixed(1)])
       row.insertCell().textContent = value
   }
-  const heldOut = scenes.filter((s) => s.split === 'test')
+  const heldOut = scenes.filter((s) => s.split === subset)
   const improved = heldOut.filter((s) => {
     const score = results.scenes[s.key]
     return score.simulated.mae1k < score.red.mae1k
@@ -308,15 +317,17 @@ function scoreTable() {
   const text =
     gain === 0 ? 'about the same as' : Math.abs(gain) + '% ' + (gain > 0 ? 'lower' : 'higher') + ' than'
   $('finding').textContent =
-    (subset === 'test'
-      ? 'Across 11 scenes in three regions excluded from training and model selection'
+    (group
+      ? subset === 'audit'
+        ? 'Across six new passes near Tahiti and in the Gulf of Alaska that we added after fixing the renderer settings'
+        : 'Across 11 scenes from three regions excluded from training'
       : 'For this ' +
-        { test: 'held-out', dev: 'validation', train: 'training' }[scene.split] +
+        { test: 'held-out', dev: 'validation', train: 'training', audit: 'new' }[scene.split] +
         ' scene') +
     ', the simulation’s 1 km brightness error is ' +
     text +
     ' the original GOES red band’s error. ' +
-    (subset === 'test'
+    (group
       ? 'The simulation improves on the red band in ' +
         improved.length +
         ' of ' +
@@ -325,8 +336,7 @@ function scoreTable() {
       : 'The table compares each step with the same Sentinel pass.')
   const sim = scores.simulated
   const pct = (n) => Math.round(n * 100) + '%'
-  const test = subset === 'test'
-  const pair = test ? appearance?.test : appearance?.scenes[scene.key]
+  const pair = group ? appearance?.[subset] : appearance?.scenes[scene.key]
   $('appearance').hidden = !pair
   if (pair) {
     const [old, current] = pair
@@ -343,8 +353,8 @@ function scoreTable() {
   }
   $('footprint').hidden = sim.iou == null
   if (sim.iou != null) {
-    $('areaResult').textContent = test
-      ? 'The average error in bright area fell from ' +
+    $('areaResult').textContent = group
+      ? 'The average error in bright area changed from ' +
         scores.red.area_error.toFixed(1) +
         ' to ' +
         sim.area_error.toFixed(1) +
@@ -360,8 +370,8 @@ function scoreTable() {
         ' in this 32 km square. The aligned red band alone reaches ' +
         pct(scores.aligned.iou) +
         '.'
-    $('agreement').hidden = test || !results.diagrams
-    if (!test && results.diagrams) {
+    $('agreement').hidden = group || !results.diagrams
+    if (!group && results.diagrams) {
       $('diagram').src = './samples/' + scene.key + '-overlap.png'
       $('fractions').textContent =
         sim.bright.toFixed(1) +
@@ -434,6 +444,8 @@ async function loadScene(key) {
     if (active !== request) return
     engine.set(next, data, snapshot)
     reference.src = image.src
+    if (subset !== 'current' && scene?.split !== next.split)
+      subset = next.split === 'audit' ? 'audit' : 'test'
     scene = next
     sourceKey = ''
     displayInfo()

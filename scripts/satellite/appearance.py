@@ -69,7 +69,7 @@ def run(args):
         ],
         "scenes": measures,
     }
-    for split in ("train", "dev", "test"):
+    for split in ("train", "dev", "test", "audit"):
         rows = [
             measures[r["key"]]
             for r in sites()

@@ -38,7 +38,7 @@
         </div>
         <button class="outlined" id="browse" aria-haspopup="dialog">
           <svg viewBox="0 0 20 20"><path d="M3 3h5v5H3zM12 3h5v5h-5zM3 12h5v5H3zM12 12h5v5h-5z" /></svg>
-          Browse 42 scenes
+          Browse 48 scenes
         </button>
       </div>
       <div id="status" role="status">Preparing satellite fields…</div>
@@ -195,11 +195,12 @@
           <section>
             <h2>How close is the match?</h2>
             <p id="finding">
-              The test covers 11 scenes from three regions excluded from training and model selection.
+              The original test covers 11 scenes. We added six new passes after the last renderer change.
             </p>
             <div id="scores" hidden>
               <div class="group" role="group" aria-label="Benchmark subset" id="subset">
                 <button value="test" aria-pressed="true">11 test scenes</button>
+                <button value="audit" aria-pressed="false">6 new passes</button>
                 <button value="current" aria-pressed="false">This scene</button>
               </div>
               <table>
@@ -297,8 +298,9 @@
         </button>
       </div>
       <div class="group" id="filter" role="group" aria-label="Filter scenes">
-        <button value="all" aria-pressed="true">All 42</button><button value="test">Test 11</button
-        ><button value="dev">Validation 6</button><button value="train">Training 25</button>
+        <button value="all" aria-pressed="true">All 48</button><button value="audit">New 6</button
+        ><button value="test">Test 11</button><button value="dev">Validation 6</button
+        ><button value="train">Training 25</button>
       </div>
       <p>Sentinel-2C previews · 32 km across</p>
       <div id="choices"></div>

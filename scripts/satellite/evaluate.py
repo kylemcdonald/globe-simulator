@@ -186,7 +186,7 @@ def evaluate(args):
         for path in images:
             path.replace(ROOT / "public" / path.name)
     report = {"benchmark": info, "scenes": results, "images": args.images}
-    for split in ["train", "dev", "test"]:
+    for split in ["train", "dev", "test", "audit"]:
         sub = {
             s["key"]: results[s["key"]]
             for s in sites()

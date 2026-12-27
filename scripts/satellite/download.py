@@ -58,8 +58,11 @@ SESSION = requests.Session()
 
 
 def sites():
-    with Path(__file__).with_name("sites.csv").open() as f:
-        return list(csv.DictReader(f))
+    rows = []
+    for name in ("sites.csv", "audit.csv"):
+        with Path(__file__).with_name(name).open() as f:
+            rows.extend(csv.DictReader(f))
+    return rows
 
 
 def prepare(site):

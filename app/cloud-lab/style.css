@@ -131,6 +131,7 @@ dialog { width: min(1060px,95%); max-height: 88dvh; padding: 24px; color: var(--
 dialog::backdrop { background: #030709d9; backdrop-filter: blur(6px) }
 body:has(dialog[open]) { overflow: hidden }
 #filter { margin: 17px 0 12px }
+#filter, #subset { flex-wrap: wrap; max-width: 100% }
 #choices { display: grid; grid-template-columns: repeat(auto-fill,minmax(143px,1fr)); gap: 16px 8px; margin-top: 10px }
 #choices .preview { display: block }
 #choices img { display: block; width: 100%; margin-bottom: 9px }
