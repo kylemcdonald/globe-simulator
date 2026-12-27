@@ -162,7 +162,7 @@ export async function createRenderer(canvas, progress = () => {}) {
   }
   function prepare(s, region = s.region) {
     return Promise.all([
-      s.field && cached('weather/' + s.id + '.webp?v=2'),
+      s.field && cached('weather/' + s.id + '.webp?v=3'),
       region && cached('assets/' + region + '.webp?v=2'),
     ])
   }
@@ -234,7 +234,7 @@ export async function createRenderer(canvas, progress = () => {}) {
     }
     maps.localMap = streamed && loaded.tex
     maps.oldMap = streamed && previous?.tex
-    maps.field = textures.get('weather/' + s.id + '.webp?v=2')?.tex
+    maps.field = textures.get('weather/' + s.id + '.webp?v=3')?.tex
     for (const [path, record] of textures) {
       if (textures.size <= 4) break
       if (record.tex && record.tex !== maps.tile && record.tex !== maps.field) {

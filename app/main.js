@@ -109,14 +109,14 @@ function updateControls() {
   $('observed').checked = opts.guidance !== 0
 }
 function updateCaption() {
-  const isWhole = !index
+  const isWhole = !index && !scene.city
   $('places').value = scene.city || ''
   $('number').textContent = scene.city ? 'Explore' : pad(index) + ' / 13'
   $('code').textContent = scene.city ? 'City view' : isWhole ? 'Overview' : 'ISS072-E-' + scene.id
   document.querySelector('h1').textContent = scene.title
-  for (const id of ['date', 'lens', 'compare']) $(id).hidden = isWhole
-  $('drag').hidden = $('scroll').hidden = !isWhole || !!scene.city
-  $('lens').hidden = isWhole && !scene.city
+  $('date').hidden = $('compare').hidden = !index
+  $('drag').hidden = $('scroll').hidden = !isWhole
+  $('lens').hidden = isWhole
   $('date').querySelector('span').textContent = date.format(new Date(scene.utc))
   $('lens').querySelector('span').textContent = scene.lens + ' mm'
   for (const [i, el] of buttons.entries()) {
@@ -128,8 +128,8 @@ function updateCaption() {
     left: b.offsetLeft - strip.offsetLeft - (strip.clientWidth - b.offsetWidth) / 2,
     behavior: 'smooth',
   })
-  $('frame-info').hidden = isWhole
-  $('frame-info').innerHTML = isWhole
+  $('frame-info').hidden = !index
+  $('frame-info').innerHTML = !index
     ? ''
     : scene.caption +
       ' · <a target="_blank" rel="noreferrer" href="https://eol.jsc.nasa.gov/SearchPhotos/photo.pl?mission=ISS072&amp;roll=E&amp;frame=' +
@@ -383,7 +383,7 @@ $('save').onclick = () => {
   canvas.toBlob((blob) => {
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)
-    a.download = 'orbital-' + (scene.id || 'earth') + '.png'
+    a.download = 'orbital-' + (scene.city || scene.id || 'earth') + '.png'
     a.click()
     setTimeout(() => URL.revokeObjectURL(a.href), 10000)
     requestDraw()

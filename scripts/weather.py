@@ -59,7 +59,8 @@ def compile_image(file):
         if frame == 1000000:
             cov = (0.83 * cov + 0.17 * blur(cov, 4)) * (0.70 + 0.32 * smooth(detail, -0.02, 0.21))
         if frame == 394498:
-            cov *= 0.48 + 0.52 * smooth(detail, -0.17, 0.1)
+            cov *= 0.65 + 0.35 * smooth(detail, 0.0, 0.18)
+            cov *= 1 - 0.32 * smooth(x, 0.75, 0.96)
     if frame == 769023:
         cov = smooth(red, 0.15, 0.89) * 0.77 + mask * 0.14
     if frame == 617674:

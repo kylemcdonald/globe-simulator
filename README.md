@@ -16,12 +16,14 @@ The server listens on all IPv4 interfaces and has no authentication. Keep it on 
 
 Use `?demo=0` for a paused overview or `?frame=742575` to open a particular ISS frame. The demo observes reduced motion preferences. Append `?demo=1` to explicitly start playback.
 
+Open **Adjust → Explore a city** for fourteen independent 420 km views. Direct links use the city key, such as `?city=rome`, `?city=new-york`, `?city=tokyo` or `?city=cape-town`. The complete list is in `app/places.js`. The camera centers each city with illustrative daylight and cloud cover. The initial maps are bundled, so the city menu also works offline. Starting the demo from a city returns to the whole Earth.
+
 ## Controls
 
 | Input | Action |
 |---|---|
 | Drag | Rotate Earth under the pointer |
-| Wheel, pinch, + or − | Zoom between the distant globe and a telephoto view |
+| Wheel, pinch, + or − | Zoom between the distant globe and a telephoto view up to approximately 1,200 mm |
 | Shift-drag or secondary drag | Orbit and tilt around the point at screen center |
 | Space, left or right arrow | Toggle playback or switch views |
 | 0 or R | Return to the globe or restore the current camera |
@@ -36,11 +38,12 @@ The settings panel shows the camera subpoint. The center of an oblique photograp
 ## Rendering
 
 - `app/camera.js` and `app/scenes.js` implement orbital orientation, lens projection, zoom and calibrated presets. Distances are in km on a sphere of radius 6,371 km. The world view uses an illustrative Sun direction.
-- `app/planet.frag` intersects a camera ray with the surface and atmospheric shells. It integrates wavelength-dependent extinction, Rayleigh and aerosol scattering and an approximate ozone band. Near sunrise a forward-scattering term near the tangent point reproduces the warm horizon. The solar halo is approximate. There are no modeled window reflections, lens stars or flares.
+- `app/planet.frag` intersects a camera ray with the surface and atmospheric shells. It integrates wavelength-dependent extinction, Rayleigh and aerosol scattering and an approximate ozone band. Near sunrise a forward-scattering term near the tangent point reproduces the warm horizon. The solid Earth clips the Sun along each ray. The halo fades with the visible fraction of the solar disk. There are no modeled window reflections, lens stars or flares.
 - The water material uses a homogeneous statistical distribution of slopes, Fresnel reflection, masking and an absorption color. Reflective areas include inland water. There is no wave mesh. The land surface is textured with relief shading and has no displaced terrain.
-- In low orbit the shader samples three-dimensional density and integrates light transmittance toward the Sun, both at the surface and through the atmosphere. A periodic noise volume erodes cloud boundaries. Regional controls vary cloud base, depth, convective development, high ice and anvil spread. The distant globe uses a cheaper cloud shell. Moving the camera temporarily lowers rendering resolution.
-- `scripts/weather.py` derives scalar weather controls from ten NASA binary masks, local brightness structure and neighborhood statistics. Two more low-light views use contrast estimates. Namibia uses the global field. The control maps project from fixed camera coordinates onto the spherical layer, so camera movement leaves the weather in place. The reference RGB images are only displayed in the comparison interface and filmstrip. The cloud fit is partly constrained by the same images used to judge it.
-- `scripts/terrain.py` assembles eight regional mosaics with water occurrence in the alpha channel. `app/tiles.js` can fetch additional cloudless imagery and water tiles in Web Mercator after the camera settles elsewhere. It sends tile coordinates to EOX and Google Cloud Storage without credentials or referrer. Coverage, detail and imagery dates vary by region. The solar and orbital geometry is historical, while the terrain composites and weather are approximations.
+- In low orbit the shader samples three-dimensional density and integrates light transmittance toward the Sun, both at the surface and through the atmosphere. Two independent flow fields bend cloud banks. A cellular field shapes the edges of rising columns. The shader rotates and filters these scales separately, accounting for the pixel footprint and the shrinking east-west distance between meridians. Local updrafts vary base height, cloud depth and upper outflow.
+- Dragging, zooming and holding the camera still all use the same render path and resolution cap. The ray spacing changes continuously with the projected area of a pixel. Low cloud gets more samples than clear air. Between 980 and 4,000 km, radiance, transmission and shadows blend into a distant cloud shell. Very deep zoom and low sunlight can take longer to render, particularly on integrated and software graphics.
+- `scripts/weather.py` derives scalar weather controls from ten NASA binary masks, local brightness structure and neighborhood statistics. Two more low-light views use contrast estimates. Namibia uses the global field. The control maps project from fixed camera coordinates onto the spherical layer, so camera movement leaves the weather in place. At the edge of the measured area a gradually widening neighborhood supplies moisture for new procedural clouds. The reference RGB images are only displayed in the comparison interface and filmstrip. The cloud fit is partly constrained by the same images used to judge it.
+- `scripts/terrain.py` assembles eight regional mosaics with water occurrence in the alpha channel. `scripts/cities.py` prepares the fourteen urban footprints. `app/tiles.js` can fetch finer cloudless imagery and water tiles in Web Mercator, including within the bundled regions. A new mosaic fades in over the last georeferenced image. At zoom level 14 the mask comes from the level 13 parent tile. It sends tile coordinates to EOX and Google Cloud Storage without credentials or referrer. Coverage, detail and imagery dates vary by region. Historical solar and orbital records inform the ISS presets. The terrain composites and weather are approximations.
 
 ## Camera fitting
 
@@ -75,6 +78,7 @@ python -m pip install -r scripts/requirements.txt
 python -m playwright install chromium
 python scripts/calibrate.py
 python scripts/check.py "$SIMULATOR_URL"
+python scripts/survey.py "$SIMULATOR_URL"
 ```
 
 Set `SIMULATOR_URL` to the root URL of the running server. Use `--browser` with an existing Chromium executable and `--vulkan` for a compatible hardware-accelerated Linux setup.
@@ -83,7 +87,9 @@ Calibration uses contrast-normalized RootSIFT matches, robust homography inlier 
 
 The browser check exercises controls and renders each frame at its original aspect ratio. It writes PNGs and `data/checks/comparison.csv` with the absolute difference of mean channel values and the RGB root-mean-square error after area averaging to 32 × 20 pixels. The latter emphasizes large-scale composition. All columns use 8-bit units. The images include features outside the scope of the model such as station hardware and optical effects. Use the comparison slider to inspect spatial mismatches.
 
-To regenerate the maps, run `python scripts/terrain.py` followed by `python scripts/weather.py`. The raw source files remain in `data/cache/`. The world thumbnail is a crop of the overview render.
+The survey verifies the Shift-drag pivot, solar occlusion at three heights and continuity across 1,350 km over Italy, Cuba and Angola. It renders all thirteen wider views, all cities and 24 locations sampled uniformly over the sphere. Images and camera coordinates go to `data/survey/`. Use `--seed` and `--samples` for another set and `--tiles` to test live terrain requests at the random locations.
+
+To regenerate the maps, run `python scripts/terrain.py` followed by `python scripts/weather.py`. The raw source files remain in `data/cache/`. Use `python scripts/cities.py "$SIMULATOR_URL"` to regenerate city maps from the same tile path as the viewer. Add `--only rome tokyo` to rebuild individual cities. The world thumbnail is a crop of the overview render.
 
 ## Sources and credits
 

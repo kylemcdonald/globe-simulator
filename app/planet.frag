@@ -198,8 +198,6 @@ float density(vec3 p,float foot,bool coarse){
   }
   if(c<=0.)return ice;
   vec3 cells=turn*(b.zxy+1.28*(cell.grb-.5));
-  // Fine eddies vary through the column independently of the moving base.
-  cells+=(up+.45*shear)*(h-2.)*.63;
   vec3 structure=eddies(cells,.067,foot);
   float lump=mix(structure.r,structure.b,.24+.44*cumulus);
   float growth=.36*system.g+.42*cell.r+.22*lump;
@@ -219,14 +217,17 @@ float density(vec3 p,float foot,bool coarse){
   float shape=smoothstep(-.09,.17,z)*(1.-smoothstep(.38,1.09,z));
   float fine=mix(.5,lump,.57);
   if(!coarse){
-    vec3 curls=eddies(turn*(cells+structure.brg*.37),.233,foot);
+    // Keep fine features coherent through part of the column and let
+    // the air above the cloud base erode them at a different rate.
+    vec3 column=turn*(q-up*(h-2.)*.48+.93*(cell.brg-.5)+system.grg*3.8);
+    vec3 curls=eddies(turn*(column+structure.brg*.35),.233,foot);
     fine=mix(curls.g,curls.b,.62*updraft);
     if(foot<.35){
-      vec3 crest=eddies(turn*(cells.yzx+curls.grb*.11),.861,foot);
-      fine+=.61*(crest.r-.5)*(1.-smoothstep(.13,.35,foot));
+      vec3 crest=eddies(turn*(cells.yzx+curls.grb*.14),.861,foot);
+      fine+=.81*(crest.r-.5)*(1.-smoothstep(.13,.35,foot));
     }
   }
-  float textureValue=.29*(system.r-.5)+.48*(cell.g-.5)+.69*(lump-.5)+.77*(fine-.5);
+  float textureValue=.29*(system.r-.5)+.48*(cell.g-.5)+.69*(lump-.5)+.83*(fine-.5);
   // The smallest elements sculpt boundaries. Keep a solid core in cloud
   // interiors while allowing broken cells in between rising columns.
   float dry=.25*(1.-smoothstep(0.,.12,c));
