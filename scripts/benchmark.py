@@ -25,6 +25,13 @@ window.names = views.map(s => s.title)
 const pixel = new Uint8Array(4)
 // A read after each draw includes time in the GPU queue. No vsync or PNG encoding.
 const finish = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
+// WebGL sync objects may only signal in a later task. Let the live exposure
+// meter receive its result just as it would between animation frames.
+const {port1, port2} = new MessageChannel()
+const yieldFrame = () => new Promise(resolve => {
+  port1.onmessage = resolve
+  port2.postMessage(null)
+})
 window.bench = async ([index, w, h, count, rate]) => {
   const scene = views[index]
   if (canvas.width !== w || canvas.height !== h) {
@@ -42,7 +49,8 @@ window.bench = async ([index, w, h, count, rate]) => {
   const times = []
   const origin = (index + 1) * 100000
   const n = scene.flight ? Math.ceil(LENGTH * rate) : count
-  for (let i = -6; i < n; ++i) {
+  for (let i = -24; i < n; ++i) {
+    await yieldFrame()
     const t = Math.max(0, i) / rate
     const now = origin + i * 1000 / rate
     const start = performance.now()
@@ -72,7 +80,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     browser_options(parser)
     parser.add_argument("--size", type=positive, nargs=2, default=[1920, 1080])
-    parser.add_argument("--frames", type=positive, default=45, help="frames per orbital view")
+    parser.add_argument("--frames", type=positive, default=120, help="frames per orbital view")
     parser.add_argument("--rate", type=positive, default=30, help="samples per second of motion")
     parser.add_argument("--only", nargs="+", help="view titles to include")
     parser.add_argument("--out", type=Path, default=Path("data/benchmark.csv"))
