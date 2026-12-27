@@ -82,6 +82,10 @@ const mobile = matchMedia('(max-width: 770px)')
 let canvas = $('simulation')
 const stage = $('stage')
 const reference = $('reference')
+const earlier = $('earlier')
+let versions = false,
+  archived = false,
+  appearance
 const abi = $('abi').getContext('2d', { alpha: false })
 let engine,
   scenes,
@@ -118,6 +122,8 @@ function setURL() {
   const url = new URL(location.href)
   url.searchParams.set('scene', scene.key)
   url.searchParams.set('view', view)
+  if (versions && view === 'compare') url.searchParams.set('before', '1')
+  else url.searchParams.delete('before')
   history.replaceState(null, '', url)
 }
 function repaint() {
@@ -146,7 +152,7 @@ function render(now) {
     Math.round(size * Math.max(devicePixelRatio, volume ? 1 : 2)),
   )
   const pose = { pixels, width: km, x, y, seed, detail }
-  if (view === 'compare') {
+  if (view === 'compare' && !versions) {
     const id = [scene.key, channel, pixels, x, y, km].join()
     if (sourceKey !== id) {
       engine.draw({ ...pose, mode: 1, channel })
@@ -169,9 +175,11 @@ function render(now) {
     })
   } else {
     engine.draw(pose)
-    reference.style.setProperty('--size', 3200 / km + '%')
-    reference.style.setProperty('--x', 50 - (100 * x) / km + '%')
-    reference.style.setProperty('--y', 50 - (100 * y) / km + '%')
+    for (const image of [reference, earlier]) {
+      image.style.setProperty('--size', 3200 / km + '%')
+      image.style.setProperty('--x', 50 - (100 * x) / km + '%')
+      image.style.setProperty('--y', 50 - (100 * y) / km + '%')
+    }
   }
 }
 
@@ -229,7 +237,19 @@ function update() {
   $('renderTitle').textContent = detail === 0 ? 'Smooth prediction' : 'Procedural detail'
   $('seed').disabled = !detail
   $('number').textContent = 'Seed ' + seed
-  $('units').textContent = tips[channel]
+  $('versions').hidden = !archived || view !== 'compare'
+  $('versions').setAttribute('aria-pressed', versions)
+  $('versions').textContent = versions ? 'Show GOES input' : 'Compare versions'
+  abi.canvas.hidden = $('channel').hidden = versions
+  earlier.hidden = $('previousTitle').hidden = !versions
+  if (versions && earlier.dataset.key !== scene.key) {
+    earlier.src = './samples/previous/' + scene.key + '-simulation.png'
+    earlier.dataset.key = scene.key
+  }
+  $('inputTag').textContent = versions ? 'Previous' : 'GOES-18'
+  $('inputStamp').textContent = versions ? 'Seed 1' : clock(scene.goes) + ' scan start'
+  earlier.parentElement.setAttribute('aria-label', $('inputTag').textContent + ', press Enter to zoom')
+  $('units').textContent = versions ? '10 m grid' : tips[channel]
   showTime()
   repaint()
 }
@@ -279,6 +299,11 @@ function scoreTable() {
     for (const value of [label, s.mae1k.toFixed(1), s.r1k.toFixed(2), s.contrast_error.toFixed(1)])
       row.insertCell().textContent = value
   }
+  const heldOut = scenes.filter((s) => s.split === 'test')
+  const improved = heldOut.filter((s) => {
+    const score = results.scenes[s.key]
+    return score.simulated.mae1k < score.red.mae1k
+  })
   const gain = Math.round(100 * (1 - scores.simulated.mae1k / scores.red.mae1k))
   const text =
     gain === 0 ? 'about the same as' : Math.abs(gain) + '% ' + (gain > 0 ? 'lower' : 'higher') + ' than'
@@ -292,11 +317,30 @@ function scoreTable() {
     text +
     ' the original GOES red band’s error. ' +
     (subset === 'test'
-      ? 'Nine improve. The broken rows and high veil off Guadalupe are the two exceptions.'
+      ? 'The simulation improves on the red band in ' +
+        improved.length +
+        ' of ' +
+        heldOut.length +
+        ' scenes.'
       : 'The table compares each step with the same Sentinel pass.')
   const sim = scores.simulated
   const pct = (n) => Math.round(n * 100) + '%'
   const test = subset === 'test'
+  const pair = test ? appearance?.test : appearance?.scenes[scene.key]
+  $('appearance').hidden = !pair
+  if (pair) {
+    const [old, current] = pair
+    $('textureResult').textContent =
+      'From the earlier renderer to this version, the patch distance changed from ' +
+      old[1].toFixed(2) +
+      ' to ' +
+      current[1].toFixed(2) +
+      ' and the edge distance from ' +
+      old[2].toFixed(2) +
+      ' to ' +
+      current[2].toFixed(2) +
+      '.'
+  }
   $('footprint').hidden = sim.iou == null
   if (sim.iou != null) {
     $('areaResult').textContent = test
@@ -333,7 +377,6 @@ function displayInfo() {
   $('location').textContent = names[scene.key] + ' · ' + scene.area
   $('date').textContent = dateOf(scene) + '  ·  ' + geo(scene)
   $('split').textContent = parts[scene.split]
-  $('inputStamp').textContent = clock(scene.goes) + ' scan start'
   $('refStamp').textContent = clock(scene.utc) + ' UTC'
   $('speed').textContent =
     'Median apparent drift ' +
@@ -451,6 +494,11 @@ function initLibrary() {
 }
 function initControls() {
   $('reset').onclick = reset
+  $('versions').onclick = () => {
+    versions = !versions
+    setURL()
+    update()
+  }
   $('prev').onclick = () => step(-1)
   $('next').onclick = () => step(1)
   $('channel').onchange = (e) => {
@@ -563,6 +611,11 @@ function initControls() {
 }
 
 async function init() {
+  fetch('../weather/maps/info.json', { method: 'HEAD' })
+    .then((r) => {
+      if (r.ok) $('worldLink').hidden = false
+    })
+    .catch(() => {})
   const resp = await fetch('./samples/index.json')
   if (!resp.ok)
     throw Error(
@@ -591,11 +644,18 @@ async function init() {
   }
   initLibrary()
   initControls()
+  const distances = fetch('./samples/appearance.json')
+    .then((r) => (r.ok ? r.json() : null))
+    .catch(() => null)
+  archived = await fetch('./samples/previous/descent-simulation.png', { method: 'HEAD' })
+    .then((r) => r.ok)
+    .catch(() => false)
+  versions = archived && start.get('before') === '1'
   const stats = fetch('./samples/metrics.json')
     .then((r) => (r.ok ? r.json() : null))
     .catch(() => null)
   await loadScene(start.get('scene') || 'descent')
-  results = await stats
+  ;[results, appearance] = await Promise.all([stats, distances])
   $('images').hidden = !results?.images
   if (results) scoreTable()
   else $('metricsLink').hidden = true

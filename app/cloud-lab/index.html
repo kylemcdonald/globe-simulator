@@ -14,9 +14,18 @@
   <body>
     <header>
       <a class="brand" href="../"><img src="../mark.svg" width="34" height="34" alt="" />Orbital</a>
-      <a class="back" href="../clouds/"
-        >Satellite guide <svg viewBox="0 0 20 20"><path d="M4 10h12m-6-6 6 6-6 6" /></svg
-      ></a>
+      <nav>
+        <a class="back" id="worldLink" href="../weather/" hidden
+          >Cloud globe
+          <svg viewBox="0 0 20 20">
+            <circle cx="10" cy="10" r="8" />
+            <ellipse cx="10" cy="10" rx="3.5" ry="8" />
+            <path d="M2 10h16" /></svg
+        ></a>
+        <a class="back" href="../clouds/"
+          >Satellite guide <svg viewBox="0 0 20 20"><path d="M4 10h12m-6-6 6 6-6 6" /></svg
+        ></a>
+      </nav>
     </header>
     <main>
       <div class="intro">
@@ -71,7 +80,8 @@
             <article class="panel input">
               <div class="picture" tabindex="0" aria-label="GOES input, press Enter to zoom">
                 <canvas id="abi"></canvas>
-                <div class="tag">GOES-18</div>
+                <img id="earlier" hidden alt="Earlier simulation, seed 1" draggable="false" />
+                <div class="tag" id="inputTag">GOES-18</div>
                 <div class="bar"></div>
                 <span class="annotation" id="inputStamp"></span>
               </div>
@@ -89,6 +99,7 @@
                   <option value="7">Optical depth</option>
                   <option value="8">Ice phase</option>
                 </select>
+                <strong id="previousTitle" hidden>Earlier renderer</strong>
                 <span id="units"></span>
               </div>
             </article>
@@ -141,6 +152,7 @@
                 <input type="range" min="0" max="100" value="100" id="detail" />
                 <output for="detail" id="amount">100%</output>
               </div>
+              <button class="outlined" id="versions" hidden>Compare versions</button>
               <button class="outlined" id="seed">
                 <svg viewBox="0 0 20 20">
                   <path
@@ -206,6 +218,15 @@
                 measures the difference in local contrast inside 250 m squares. All scores use the full
                 overhead view and seed 1.
               </p>
+              <div id="appearance" hidden>
+                <h3>How close is the texture?</h3>
+                <p id="textureResult"></p>
+                <p class="note">
+                  We compare small patterns and edge strengths with Sentinel at six scales from 10 to 320
+                  m. Lower scores mean a closer match in appearance. These scores ignore the exact
+                  locations of the patterns.
+                </p>
+              </div>
               <div id="footprint" hidden>
                 <h3>Bright cloud area</h3>
                 <p id="areaResult"></p>
@@ -242,9 +263,9 @@
               brightness, contrast and texture.
             </p>
             <p>
-              WebGL fills in smaller billows and gaps. A new seed changes those details while keeping the
-              large formations in place. The 3D view estimates cloud bases and density. Neither satellite
-              measures that full vertical profile.
+              WebGL combines four noise fields fitted to small cloud patterns in the training set. A new
+              seed changes those details while keeping the large formations in place. The 3D view
+              estimates cloud bases and density. Neither satellite measures that full vertical profile.
             </p>
             <p>
               Sentinel supplies training statistics and a visual reference. The renderer gets no Sentinel

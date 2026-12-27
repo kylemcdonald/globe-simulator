@@ -66,7 +66,7 @@ header a { text-decoration: none; gap: 10px }
 .picture::after { content: ''; position: absolute; inset: 0; border: 1px solid #fff2; border-radius: inherit; background: linear-gradient(transparent 80%,#0009); pointer-events: none }
 #stage.tracking .picture::before { content:''; position: absolute; z-index: 2; width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid white; transform: translate(-50%,-50%); box-shadow: inset 0 0 0 1px #1119,0 0 0 1px #1119; left: var(--mx); top: var(--my); pointer-events: none }
 canvas { display: block; width: 100%; height: 100%; position: absolute; inset: 0 }
-#reference { width: var(--size,100%); position: absolute; transform: translate(-50%,-50%); left: var(--x,50%); top: var(--y,50%); pointer-events: none }
+#reference, #earlier { width: var(--size,100%); position: absolute; transform: translate(-50%,-50%); left: var(--x,50%); top: var(--y,50%); pointer-events: none }
 .tag, .annotation, .bar { position: absolute; pointer-events: none; z-index: 1 }
 .tag { top: 14px; left: 14px; display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 6px; font-size: 13px; font-weight: 550; background: #080f19c9; backdrop-filter: blur(8px); color: white }
 .accent { color: var(--mint); background: #081b1be0 }
@@ -85,6 +85,8 @@ aside { margin-top: 18px }
 .option { gap: 12px; color: var(--soft) }
 .option output { min-width: 36px; font: 12px var(--mono); color: var(--ink) }
 #seed { margin-left: auto; padding: 7px 13px }
+#versions { padding: 7px 13px }
+#versions[aria-pressed=true] { color: var(--mint); border-color: var(--mint) }
 .quiet { color: var(--blue) }
 #guide { padding-top: 11px }
 [data-view=compare] .extra { display: none }
@@ -191,8 +193,8 @@ body:has(dialog[open]) { overflow: hidden }
 #images { margin-top: 9px; font-size: 12px }
 #images a { white-space: nowrap }
 #fallback { margin-bottom: 19px; color: var(--blue) }
-#footprint { margin-top: 25px }
-#footprint h3 { margin: 0; font-size: 18px; letter-spacing: -.03em; font-weight: 540 }
+#footprint, #appearance { margin-top: 25px }
+#scores h3 { margin: 0; font-size: 18px; letter-spacing: -.03em; font-weight: 540 }
 #agreement { margin-top: 14px; display: flex; align-items: center; gap: 18px }
 #diagram { border: 1px solid var(--rule); width: min(44%,152px); height: auto; border-radius: 6px }
 #fractions { margin: 0; font-size: 13px }
@@ -200,3 +202,10 @@ body:has(dialog[open]) { overflow: hidden }
 .legend li::before { display: inline-block; content: ''; width: 10px; height: 10px; background: #ebf0f3; margin-right: 7px; border-radius: 2px }
 .legend li:nth-child(2)::before { background: #ffa662 }
 .legend li:nth-child(3)::before { background: #5cb6ff }
+
+header nav { display: flex; gap: 22px }
+@media (max-width: 530px) {
+  header nav { gap: 13px }
+  header nav .back { font-size: 12px }
+  header nav svg { display: none }
+}

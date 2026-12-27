@@ -28,6 +28,17 @@ def run(page, url):
 
     initial = shot("#simulation")
     abi = shot("#abi")
+    if page.is_visible("#versions"):
+        page.click("#versions")
+        page.wait_for_function("document.querySelector('#earlier').naturalWidth===3200")
+        assert "before=1" in page.url and page.is_hidden("#abi")
+        assert shot("#simulation") == initial
+        page.click("#widths [value='4']")
+        page.wait_for_function("""() => ['reference','earlier'].every(
+            id=>document.getElementById(id).style.getPropertyValue('--size')==='800%')""")
+        page.click("#versions")
+        page.click("#reset")
+        assert "before=1" not in page.url and shot("#abi") == abi
     page.click("#seed")
     assert shot("#simulation") != initial
     assert shot("#abi") == abi
