@@ -251,13 +251,16 @@ void main(){
           rise=room*mix(.38,1.06,r.y);radius=(2.+4.2*r.z*r.z)*(.35+rise/15.);
         }else{
           float humid=(1.-k.low.b)*smoothstep(.10,.36,k.cover.g);
-          if(r.x>.07*humid+.42*smoothstep(.02,.5,k.cover.a))continue;
+          if(r.x>.025*humid+.33*smoothstep(.02,.5,k.cover.a))continue;
           rise=min(room,mix((k.low.r-k.low.g)*(1.3+1.5*r.y),1.6+4.*r.y*r.y,smoothstep(.02,.35,k.cover.a)));
           radius=(.55+1.1*r.z)*(.55+rise/7.);
         }
-        float u=length(d)/radius;
+        // Entrainment at the plume edge bends the rising core and
+        // breaks the circular symmetry of an isolated updraft.
+        vec3 eddy=(noiseAt(n,23.,foot)-MEAN)+.45*(noiseAt(n+.37,8.,foot)-MEAN);
+        float u=length(d/radius+eddy*.94);
         body=max(body,1.-smoothstep(.8,1.45,u));
-        top=max(top,rise*sqrt(max(0.,1.-u*u*.42)));
+        top=max(top,rise*pow(max(0.,1.-u*u*.45),.78)*clamp(1.+eddy.y*.75,.7,1.15));
         if(kind==0&&rise>4.5&&rise>room*.74){
           // Outflow streams downwind of the updraft.
           float reach=radius*(2.+3.6*fract(r.y*7.3));
@@ -379,7 +382,8 @@ export const peak = `
 uniform sampler2DArray rawMap,weatherMap;
 uniform float layer,axis;
 out vec4 frag;
-float reachOf(float size){return 1.53*min(1.25,.36*size)+1.83*min(.34,.26*size)+2.4*min(.11,.13*size);}
+// cloud() fades its displacement to zero .26 amplitudes outside the core.
+float reachOf(float size){return .26*max(min(1.25,.42*size),min(.36,.46*size));}
 void main(){
   ivec2 p=ivec2(gl_FragCoord.xy);
   vec4 best=vec4(-1.,-1.,50.,50.);
@@ -392,7 +396,7 @@ void main(){
     }
     // The base varies slowly. Its map is coarser than a block or close to it.
     best.w=textureLod(weatherMap,vec3((vec2(p)+.5)/256.,1.),2.).a-.06;
-    if(best.y>0.)best.y+=reachOf(best.y-LOWEST);
+    if(best.y>0.)best.y+=reachOf(best.y-LOWEST)/.34; // minimum slope factor
     if(best.x>0.){float e=reachOf(best.x-best.z);best.x+=e;best.z-=e;}
     best.x=max(best.x,best.y);
   }else{
@@ -435,9 +439,11 @@ void main(){
 }`
 
 // Slope of the cloud tops, used to turn height differences into distances.
-// Empty columns hold their distance from the nearest cloud below the usual -30.
+// Interpolation should conserve thickness. Give a missing layer zero
+// thickness at its local base, never a far-away, fictitious cloud top.
+// Where both layers vanish the unused slope stores negative clear distance.
 export const slope = `
-uniform sampler2DArray rawMap,clearMap;
+uniform sampler2DArray rawMap,clearMap,weatherMap;
 uniform float layer;
 layout(location=0) out vec4 frag;
 void main(){
@@ -447,11 +453,14 @@ void main(){
   float s=stretch(w.xy+(gl_FragCoord.xy/vec2(m+1)-.5)*w.z);
   vec2 g=s*vec2(at(2,0)+at(1,0)-at(-1,0)-at(-2,0),at(0,2)+at(0,1)-at(0,-1)-at(0,-2))/(6.*w.w);
   // Steep walls still count as solid, or they would dissolve into shreds.
-  frag=vec4(c.x-MIDDLE,max(.34,1./sqrt(1.+dot(g,g))),c.y-MIDDLE,c.z);
+  vec4 air=textureLod(weatherMap,vec3(gl_FragCoord.xy/vec2(m+1),1.),0.);
+  float slope=max(.34,inversesqrt(1.+dot(g,g)));
   if(c.x<=0.&&c.y<=0.){
     float away=texelFetch(clearMap,ivec3(p.xy*512/(m+1),0),0).x;
-    frag.z-=max(0.,away-1.5)*w.z/512.;
+    slope=-max(0.,away-1.5)*w.z/512.;
   }
+  float floor_=c.y>0.?-c.z:max(air.g,air.a+.6);
+  frag=vec4(max(c.x,air.a)-MIDDLE,slope,max(c.y,floor_)-MIDDLE,MIDDLE-floor_);
 }`
 
 // Thin cloud: optical depth of the ice, and of low cloud too small to draw at this
@@ -561,7 +570,7 @@ void main(){
     // Shallow, translucent cloud casts no hard shadow.
     vec4 f=textureLod(fieldMap,vec3(uv,layers[int(layer)]),0.);
     
-    float base=textureLod(veilMap,vec3(uv,layers[int(layer)]),0.).w;vec2 top=f.xz+MIDDLE;
+    float base=textureLod(veilMap,vec3(uv,layers[int(layer)]),0.).w;vec2 top=f.xz+MIDDLE;f.w-=MIDDLE;
     vec2 k=smoothstep(.06,.4,vec2(top.x-base,top.y+f.w));
     // An updraft reaches into its anvil.
     if(k.y>.02)top.x=mix(top.x,max(top.x,top.y),smoothstep(-4.5,-2.5,top.x+f.w));

@@ -13,14 +13,17 @@ const PEAK = 256
 const SPARE = 2
 const DISSOLVE = 480
 const TOP = 14.2
+// Above this distance every ray can integrate cloud columns. Specialize
+// the identical shader to avoid reserving registers for individual billows.
+const RANGE = 240
 // Exposure in stops for sunlit cloud. Aerosol density, the same everywhere.
 const DAYLIGHT = -2.5
-const HAZE = 0.6
+const HAZE = 0.74
 const hourOf = (utc) => Math.round(Date.parse(utc) / 3600000)
-const image2D = ['transMap', 'bounceMap', 'wave0', 'wave1', 'wave2', 'landMap', 'oceans', 'normals', 'tile', 'localMap', 'oldMap']
-// The first sixteen are used by the image pass, the rest only by preparation.
-const slots = ['fieldMap', 'shadeMap', 'peakMap', 'noiseMap', 'veilMap', ...image2D]
-slots.push('blank', 'weatherMap', 'rawMap', 'previous', 'coverMap', 'lowMap', 'deepMap', 'windMap', 'cirrusMap', 'clearMap')
+const imageMaps = ['transMap', 'bounceMap', 'waveMap', 'windMap', 'landMap', 'oceans', 'normals', 'tile', 'localMap', 'oldMap']
+// The first fifteen are used by the image pass, the rest only by preparation.
+const slots = ['fieldMap', 'shadeMap', 'peakMap', 'noiseMap', 'veilMap', ...imageMaps]
+slots.push('blank', 'weatherMap', 'rawMap', 'previous', 'coverMap', 'lowMap', 'deepMap', 'cirrusMap', 'clearMap')
 
 async function get(path) {
   const res = await fetch(path)
@@ -163,7 +166,10 @@ export async function createRenderer(canvas, progress = () => {}) {
   const [common, frag] = await Promise.all(['earth.glsl', 'earth.frag'].map((f) => get(f).then((r) => r.text())))
   const head = '#version 300 es\n' + common + '\n'
   const lit = /* A visible Sun drives lens scatter. Evaluate it once per frame. */ `
-uniform vec3 eye;uniform float height;
+uniform vec3 eye;uniform float height,shift;
+uniform mat3 axes;
+uniform vec2 lens;
+flat out float solarFlux;
 flat out vec3 solarDisk;
 void main(){
   vec2 m=ground(eye);vec4 s=vec4(-1.,0.,-1.,30.);
@@ -181,6 +187,13 @@ void main(){
     if(up<0.)solarDisk=low<0.?vec3(0.):pow(solar(low,0.),vec3(2.));
     if(up<0.)solarDisk*=smoothstep(-28.,28.,low-12.);
   }
+  // Integrate the Sun over the angular field of the lens. A sparse meter
+  // would miss it or count one whole pixel each time it crossed a sample.
+  vec3 d=sun*axes;
+  vec2 edge=lens*d.z-abs(d.xy+vec2(0.,shift*lens.y*d.z));
+  vec2 fraction=smoothstep(vec2(-SUN_RADIUS),vec2(SUN_RADIUS),edge);
+  float field=4.*lens.x*lens.y;
+  solarFlux=dot(solarDisk,vec3(.25,.60,.15))*fraction.x*fraction.y*sq(sq(max(d.z,0.)))/field;
   vec2 p=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.);
   gl_Position=vec4(p,0.,1.);
 }`
@@ -208,6 +221,8 @@ void main(){
     shade: start(passes.shade),
     waves: start(passes.waves),
     image: start(frag, lit),
+    distant: start('#define DISTANT\n' + frag, lit),
+    changing: start('#define DISTANT\n#define FADING\n' + frag, lit),
     // Dissolves and the pointer cost time in every pixel, so they have their own programs.
     fading: start('#define FADING\n' + frag, lit),
     probe: start('#define FADING\n#define PROBE\n' + frag, lit),
@@ -248,7 +263,7 @@ void main(){
   texture('shadeMap', array, gl.RGBA16F, SHADE, { layers: LAYERS })
   texture('previous', array, gl.RGBA16F, SHADE, { layers: LAYERS })
   const scratch = maps.previous
-  for (let i = 0; i < 3; i++) texture('wave' + i, gl.TEXTURE_2D, gl.RGBA16F, 512, { mip: true, wrap: true })
+  texture('waveMap', array, gl.RGBA16F, 512, { layers: 3, mip: true, wrap: true })
   texture('blank', gl.TEXTURE_2D, gl.RGBA8, 1)
 
   const fbo = gl.createFramebuffer()
@@ -384,7 +399,7 @@ void main(){
         // the finished next level, which is why that level lives in both.
         const last = i === steps
         attach('previous', from)
-        attach('shadeMap', last || i < 0 ? from : from)
+        attach('shadeMap', from)
         gl.uniform1f(l.first, i < 0 ? 1 : 0)
         gl.uniform1f(l.final, last ? 1 : 0)
         gl.uniform1f(l.stride, 2 ** Math.max(0, i))
@@ -529,15 +544,13 @@ void main(){
   function waves(time) {
     if (sea === time) return
     sea = time
-    for (let i = 0; i < 3; i++) detach('wave' + i)
+    detach('waveMap')
     const l = use('waves')
     gl.uniform1f(l.time, time)
-    target(512, [[maps.wave0], [maps.wave1], [maps.wave2]])
+    target(512, [0, 1, 2].map((i) => [maps.waveMap, i]))
     triangle()
-    for (let i = 0; i < 3; i++) {
-      attach('wave' + i)
-      gl.generateMipmap(gl.TEXTURE_2D)
-    }
+    attach('waveMap')
+    gl.generateMipmap(array)
   }
   const [frames, cities] = await regions
   const bounds = { ...frames, ...cities }
@@ -634,13 +647,16 @@ void main(){
     const changing = prepareClouds(view, opts)
     // Waves are too small to see from orbit. Their statistics still set the glint.
     waves(view.height < 60 ? (view.time ?? 0) : 0)
-    const l = use(fades.some((k) => k < 1) ? 'fading' : 'image')
+    const fading = fades.some((k) => k < 1)
+    const distant = view.height >= RANGE + TOP
+    const l = use(distant ? (fading ? 'changing' : 'distant') : (fading ? 'fading' : 'image'))
     gl.uniform3fv(l.eye, view.eye)
     gl.uniformMatrix3fv(l.axes, false, view.axes)
     gl.uniform2fv(l.lens, view.lens)
     for (const name of ['rect', 'localRect', 'oldRect']) gl.uniform4fv(l[name], view[name] || [0, 0, 0, 0])
     const values = {
       texel: view.pixel,
+      range: RANGE,
       height: view.height,
       seaTime: view.time ?? 0,
       shift: view.shift,
@@ -689,15 +705,20 @@ void main(){
     const seen = []
     for (let i = 0; i < light.length; i += 4)
       if (light[i + 3] > 0.5) seen.push(0.25 * light[i] + 0.6 * light[i + 1] + 0.15 * light[i + 2])
-    if (seen.length < 8) return goal ?? DAYLIGHT
+    // Direct irradiance per solid angle. Give specular highlights less
+    // weight than diffuse light so the surroundings retain some detail.
+    const direct = Math.max(0, Math.abs(light[3]) - 1)
+    const limit = Math.log2(0.8 / Math.max(1e-6, direct * 0.34))
+    if (seen.length < 8) return Math.min(limit, goal ?? DAYLIGHT)
     seen.sort((a, b) => a - b)
     const top = seen[Math.floor(seen.length * 0.985)]
     // The night side of the globe says nothing about its day side.
     const lit = seen.filter((v) => v > top * 0.03)
+    if (!lit.length) return Math.min(limit, DAYLIGHT)
     const high = lit[Math.floor(lit.length * 0.94)]
     const middle = Math.exp(lit.reduce((a, v) => a + Math.log(v), 0) / lit.length)
     // Keep bright clouds just below white, and a dim, even view from turning gray.
-    const want = Math.min(cap, Math.log2(Math.min(0.8 / high, 0.5 / middle)))
+    const want = Math.min(cap, limit, Math.log2(Math.min(0.92 / high, 0.214 / middle)))
     // Dusk stays darker than noon, and deep night stays dark.
     return want < DAYLIGHT ? want : DAYLIGHT + 7 * (1 - Math.exp(-(want - DAYLIGHT) / 8.5))
   }
@@ -820,6 +841,9 @@ void main(){
     gl.uniformMatrix3fv(l.axes, false, axes)
     gl.uniform2f(l.lens, sensor / 2, (sensor / 2) * (canvas.height / canvas.width))
     gl.uniform1f(l.shift, 2 * offset)
+    gl.uniform1f(l.height, cam[2])
+    gl.uniform1f(l.texel, sensor / canvas.width)
+    gl.uniform1f(l.range, RANGE)
     gl.uniform3f(l.probe, x, y, 1)
     triangle()
     gl.uniform3f(l.probe, 0, 0, 0)

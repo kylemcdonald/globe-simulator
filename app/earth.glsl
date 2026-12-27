@@ -7,6 +7,7 @@ precision highp sampler2D;
 precision highp sampler3D;
 precision highp sampler2DArray;
 const float R=6371., PI=3.14159265, AIR=100.;
+const float SUN_RADIUS=.00465;
 const float LOWEST=.2; // No cloud base lies below this altitude.
 const float MIDDLE=6.; // Stored heights are relative, for finer half floats.
 const int LEVELS=6;
@@ -50,9 +51,9 @@ vec2 shell(vec3 o,vec3 d,float h){
   float r=c/s;
   return s<r?vec2(s,r):vec2(r,s);
 }
-vec3 rayleigh(float h){return vec3(.0054,.0137,.0331)*exp(-h/8.);}
-float aerosol(float h){return haze*(.0190*exp(-h/1.1)+.0009*exp(-h/6.));}
-vec3 absorb(float h){return vec3(.00070,.00165,.00008)*max(0.,1.-abs(h-25.)/15.);}
+vec3 rayleigh(float h){return vec3(.0058,.0135,.030)*exp(-h/8.);}
+float aerosol(float h){return haze*(.018*exp(-h/1.15)+.0011*exp(-h/3.5));}
+vec3 absorb(float h){return vec3(.00082,.00103,.00014)*max(0.,1.-abs(h-25.)/15.);}
 vec3 lookup(sampler2D map,float h,float mu){
   return texture(map,vec2(.5+.5*sign(mu)*sqrt(abs(mu)),sqrt(clamp(h/AIR,0.,1.)))).rgb;
 }
