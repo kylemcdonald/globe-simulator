@@ -79,15 +79,24 @@ float swell(vec3 v){
     vec3 f=fract(v);
     return noise(floor(v)+.5+f*f*(3.-2.*f))*.83;
 }
-float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,float strength) {
+
+// Average a ring of neighboring ABI samples at 1.75 km radius at nadir.
+// A bright pixel surrounded by ocean needs a smaller cloud footprint than
+// one at the same brightness along the edge of a large cloud.
+float neighborhood(vec2 uv,float foot) {
+    vec2 d=vec2(3.5/21696.,0.);
+    return .25*(abi(uv+d,foot).g+abi(uv-d,foot).g+abi(uv+d.yx,foot).g+abi(uv-d.yx,foot).g);
+}
+
+float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,vec2 uv) {
     float mean=met.g,sigma=met.b*.20,skew=(met.a-.5)*4.;
     float cover=mix(ramp(.17,.62,mean),mask,.26);
     vec3 q=p+vec3(shift,shift.x*.7);
     float amount=1.-ramp(.8,5.,foot);
     float broad=.87*swell(q*.104)+.56*swell(q*.291);
     float fullness=ramp(.13,.37,mean)*(1.-ramp(.70,1.,mean));
-    mean+=broad*(.048*coarse+.005)*fullness*amount*strength;
-    float fine=(1.-ramp(.095,.51,foot))*strength;
+    mean+=broad*(.048*coarse+.005)*fullness*amount;
+    float fine=1.-ramp(.095,.51,foot);
     if(fine<.001)return mean;
     vec3 a=abs(p/R);
     vec3 w=normalize(a*a*a*a);
@@ -96,6 +105,11 @@ float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,flo
     vec3 warp=vec3(swell(q*.67),swell(q.zxy*.57),swell(q.yzx*.62));
     vec3 pos=q+.16*warp+.045*patches.yzw;
     float body=.65*swell(pos*.81)+.57*swell(pos.yzx*1.53)+.39*swell(pos.zxy*3.30);
+    float vicinity=coarse<.999 ? neighborhood(uv,foot) : mean;
+    float sparse=(1.-ramp(.177,.32,vicinity))*(1.-ramp(.34,.59,mean))*(1.-coarse)*(1.-ice);
+    float edge=ramp(.012,.046,sigma)*(1.-coarse);
+    body=mix(body,.58*body+.56*swell(pos*4.4)+.45*small,sparse);
+    small*=1.+.25*edge*sparse;
     float deck=cellsInDeck(skew,ice,cover)*(1.-coarse);
     if(deck>.01) {
         vec3 a=pos+.156*warp+.056*patches.zxy;
@@ -108,7 +122,31 @@ float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,flo
         body=mix(body,low,.84*coarse);
         small*=1.-.45*coarse;
     }
-    float lum=cloudLight(mean,sigma,ice,cover,skew,body,small,fine);
+    float cut=.059*ramp(.18,.31,mean)*sparse;
+    float lum=cloudLight(mean-cut,sigma,ice,cover,skew,body,small,fine);
+    lum+=cut*(1.-fine);
+    // Preserve opacity inside large clouds. Shading on the cloud tops
+    // lets adjacent lobes stay connected even in the darker folds.
+    float mass=ramp(.29,.57,mean)*(1.-ramp(.78,1.,mean))*edge;
+    vec3 puff=q+.084*warp+.018*patches.yzw;
+    vec3 dir=sun-dot(p/R,sun)*p/R;
+    float a0=swell(puff*1.72),a1=swell(puff.yzx*3.44);
+    float b0=swell((puff+dir*.50)*1.72),b1=swell((puff+dir*.25).yzx*3.44);
+    float top=.71*a0+.44*a1+.26*small;
+    float face=clamp((a0-b0)*.55+(a1-b1)*.51,-.94,1.);
+    float lobe=ramp(-.91,.58,top+.23*body);
+    lobe-=.23*(1.-ramp(0.,.55,abs(top+.23*body+.52)));
+    float thick=.82*mean+.077*body;
+    float fill=mix(lum,max(thick,lum),.84);
+    float lit=fill*(.831+.249*lobe)+.043*face;
+    lit=mix(lit,.846+.086*lobe+.041*face,.58*ramp(.66,.95,lit));
+    float textureLight=.62*swell(puff.zxy*4.8)+.37*swell(puff.yzx*7.65)+.32*small;
+    lit+=.053*clamp(textureLight,-1.8,1.6);
+    lum=mix(lum,lit,mass*fine);
+    lum+=.058*face*fine*edge*ramp(.28,.49,lum)*(1.-mass);
+    // Reduce the frequency of broad white saturation over broken clouds.
+    float broken=ramp(.009,.065,sigma)*(1.-ramp(.33,.58,mean))*(1.-ice);
+    lum=mix(lum,.689+.68*(lum-.689),broken*fine*ramp(.65,.76,lum));
     float off=swell((pos+.46*sun)*.81);
     float side=(swell(pos*.81)-off)*.066*(1.-.58*deck);
     return lum + fine*side*ramp(.22,.47,lum)*(1.-ice*.76);
@@ -171,8 +209,8 @@ void main() {
     float level=mix(.13+.87*distant,met.g,fine*.96);
     float synthetic=0.;
     if(generation>.001 && foot<5.){
-        float y=formation(n*R,foot,met,ice,mask,1.-g*day,generation);
-        synthetic=y-met.g;
+        float y=formation(n*R,foot,met,ice,mask,1.-g*day,fixedGrid.xy);
+        synthetic=generation*(y-met.g);
     }
     float y=clamp(level+synthetic,.09,1.);
     float opacity=sat((y-.148)/.852);
@@ -180,7 +218,7 @@ void main() {
     // Daylight color composite on the Earth albedo map. Closer to the
     // surface, transition to the marine palette used by the reference study.
     float h=pow(max(0.,dot(n,normalize(axes[2]+sun))),265.);
-    vec3 ocean=mix(vec3(.023,.090,.172),vec3(.148,.168,.222),zoom);
+    vec3 ocean=mix(vec3(.023,.090,.172),vec3(.164,.181,.224),zoom);
     ocean+=vec3(.11,.127,.14)*h*(1.-.77*zoom);
     ocean+=max(vec3(0.),ground-vec3(.14,.25,.48))*vec3(.26,.42,.31);
     vec3 land=ground*vec3(.85,.86,.86)*(1.+.47*dot(props.rg-.5,vec2(.56,-.83)));
@@ -203,6 +241,23 @@ void main() {
     vec3 shadowUV=goes(sunward);
     float up=abi(shadowUV.xy,foot).g;
     float shade=g*day*ramp(.21,.76,up)*(1.-ramp(.15,.58,y));
+    if(foot<.24 && generation*day*g>.01 && y<.64) {
+        // Keep small shadows attached to the same procedurally generated cloud.
+        vec3 toward=sun-n*mu;
+        float h0=clamp(height,.93,2.3);
+        vec3 lowSun=normalize(n+toward*h0/(R*max(.3,mu)));
+        vec2 st=goes(lowSun).xy;
+        vec4 above=abi(st,foot);
+        vec4 properties=textureLod(thermal,st,0.);
+        float weight=ramp(.153,.22,above.g)*(1.-ramp(.27,.74,properties.a));
+        float mixIn=(1.-ramp(.045,.24,foot))*generation*day*g;
+        float local=0.;
+        if(weight>.005) {
+            float blocker=formation(lowSun*R,foot,above,properties.a,properties.g,0.,st);
+            local=weight*ramp(.21,.68,blocker)*(1.-ramp(.15,.61,y));
+        }
+        shade=mix(shade,max(.49*local,.40*shade),mixIn*(1.-ramp(.43,.64,y))*(1.-ice));
+    }
     base*=1.-.63*shade;
     if (foot<1. && day>.01 && generation>.01){
         vec3 lightDir=sun-n*mu;
@@ -213,10 +268,12 @@ void main() {
         float slope=clamp(behind-ahead,-.38,.38);
         float edge=(1.-ramp(.09,1.,foot))*day*g*generation;
         white+=vec3(1.,.92,.87)*(.306*slope*edge);
-        base*=1.-.21*edge*ramp(.38,.72,ahead)*(1.-ramp(.16,.42,y));
+        base*=1.-.14*edge*ramp(.38,.72,ahead)*(1.-ramp(.16,.42,y));
     }
     vec3 rgb=mix(base,white,opacity);
-    rgb-=.047*clamp(ridge,-1.,1.)*ramp(.14,.55,y);
+    rgb-=.053*clamp(ridge,-1.,1.)*ramp(.14,.55,y);
+    // Warm sunlit slopes and blue diffuse skylight in shaded folds.
+    rgb+=vec3(-.055,-.011,.047)*clamp(ridge,-1.,1.)*ramp(.24,.62,y);
     // Night coverage remains legible in cool reflected light.
     float sunlight=ramp(-.20,.38,mu);
     vec3 ambient=mix(vec3(.44,.54,.69),vec3(1.),sunlight);
