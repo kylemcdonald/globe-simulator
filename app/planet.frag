@@ -1,7 +1,16 @@
 #version 300 es
 precision highp float;
 precision highp sampler3D;
+precision highp sampler2DArray;
+#ifdef OCCLUSION
+layout(location=0) out vec4 slices[8];
+uniform float firstSlice;
+#else
 out vec4 frag;
+uniform sampler2DArray occlusion;
+#endif
+// Pixels between neighboring rays of the occlusion grid. Zero disables it.
+uniform float stride;
 uniform vec3 eye, sun, anchor;
 uniform mat3 axes, anchorAxes;
 uniform vec2 resolution, frame, sensor;
@@ -159,6 +168,13 @@ vec4 weatherMap(vec3 n,float foot,vec3 broad,vec3 system){
   return vec4(mix(global,mix(fringe,measured,w),influence),influence);
 }
 
+// Vertical extent of a convective column, in km, for a given updraft strength.
+float column(vec4 profile,vec4 f,float c,float growth){
+  float updraft=smoothstep(.27,.79,growth);
+  float tower=f.b*smoothstep(.25,.88,f.g+.82*(growth-.49));
+  return max(.18,profile.y*(.27+.51*c+.72*updraft)+profile.z*tower*(.055+1.1*updraft));
+}
+
 float density(vec3 p,float foot,bool coarse){
   float h=length(p)-R;
   if(h<.28 || h>thick || amount<=0.)return 0.;
@@ -183,10 +199,20 @@ float density(vec3 p,float foot,bool coarse){
   vec4 climate=vec4(1.05+.54*region.g,1.15+1.08*cumulus,1.3+5.8*cumulus,1.87);
   climate.yz*=depth;
   vec4 profile=mix(climate,weather,f.w);
+  // Bound the column before sampling the finer scales. Noise lies in 0–1, so
+  // a sample outside of these limits can only ever contain high ice.
+  bool cirrus=h>7. && h<13. && f.b>.08;
+  float spread=profile.z*smoothstep(5.8,9.,profile.z);
+  bool anvil=c>0. && spread>.1 && h>4. && f.b>.23;
+  float lowest=profile.x*(.68+.55*region.g);
+  float growth=.36*system.g+.64;
+  float limit=column(profile,f,c,growth);
+  bool cumuliform=c>0. && h<=lowest+.21*profile.x+1.09*limit && h>=lowest-.09*limit;
+  if(!cirrus && !anvil && !cumuliform)return 0.;
   vec3 b=turn*(a+vec3(system.rg-.5,system.g-system.r)*5.32);
   vec3 cell=eddies(b,.0187,foot);
   float ice=0.;
-  if(h>7. && h<13. && f.b>.08){
+  if(cirrus){
     // Stretch ice crystals in the wind frame. Only the tropopause carries
     // this thin layer, so its shadow is separate from that of low cloud.
     vec3 stream=turn*(b+cell.grb*.93);
@@ -196,27 +222,42 @@ float density(vec3 p,float foot,bool coarse){
     float thread=eddies(stream,.039,foot).r;
     ice=amount*.082*veil*exp(-1.7*z*z)*smoothstep(.17,.82,thread);
   }
-  if(c<=0.)return ice;
-  vec3 cells=turn*(b.zxy+1.28*(cell.grb-.5));
-  vec3 structure=eddies(cells,.067,foot);
-  float lump=mix(structure.r,structure.b,.24+.44*cumulus);
-  float growth=.36*system.g+.42*cell.r+.22*lump;
-  float updraft=smoothstep(.27,.79,growth);
-  float tower=f.b*smoothstep(.25,.88,f.g+.82*(growth-.49));
-  float spread=profile.z*smoothstep(5.8,9.,profile.z);
+  float base=profile.x*(.68+.55*region.g+.21*cell.g);
+  if(cumuliform){
+    growth=.36*system.g+.42*cell.r+.22;
+    limit=column(profile,f,c,growth);
+    cumuliform=h<=base+1.09*limit && h>=base-.09*limit;
+  }
   // Outflow is high and thin. Only strong convective regions can sustain it.
-  if(spread>.1 && h>4. && f.b>.23){
+  if(anvil){
     float cap=exp(-sq((h-3.3-spread*.64-system.g*1.83-cell.g*.72)/.79));
     float outflow=smoothstep(.39,.8,f.b+.42*(region.g-.55));
     ice+=amount*.128*outflow*cap*smoothstep(.08,.32,f.g+system.r*.17)*(.23+1.2*cell.g);
   }
-  float base=profile.x*(.68+.55*region.g+.21*cell.g);
-  float extent=profile.y*(.27+.51*c+.72*updraft)+profile.z*tower*(.055+1.1*updraft);
-  float z=(h-base)/max(extent,.18);
+  if(!cumuliform)return ice;
+  vec3 cells=turn*(b.zxy+1.28*(cell.grb-.5));
+  vec3 structure=eddies(cells,.067,foot);
+  float lump=mix(structure.r,structure.b,.24+.44*cumulus);
+  growth=.36*system.g+.42*cell.r+.22*lump;
+  float updraft=smoothstep(.27,.79,growth);
+  float extent=column(profile,f,c,growth);
+  float z=(h-base)/extent;
   if(z<-.09 || z>=1.09)return ice;
   float shape=smoothstep(-.09,.17,z)*(1.-smoothstep(.38,1.09,z));
+  // The smallest elements sculpt boundaries. Keep a solid core in cloud
+  // interiors while allowing broken cells in between rising columns.
+  float dry=.25*(1.-smoothstep(0.,.12,c));
+  float cloud=c+.29*(system.r-.5)+.48*(cell.g-.5)+.69*(lump-.5)-.36*(1.-shape)-.027-dry;
+  // A convective field is a collection of opaque, sunlit cores. Marine
+  // sheets carry less contrast and allow more light through the gaps.
+  float broken=smoothstep(.2,.89,cumulus+.34*cell.r);
+  float cellMask=.22*(cell.b-.5)+.21*(structure.g-.5)-.104;
+  cloud+=(1.-f.w)*(cellMask*broken-.03);
+  float threshold=mix(.05,.018,f.w);
   float fine=mix(.5,lump,.57);
   if(!coarse){
+    // Even the strongest crests cannot condense cloud here.
+    if(cloud+.83*(foot<.35?.905:.5)<=threshold)return ice;
     // Keep fine features coherent through part of the column and let
     // the air above the cloud base erode them at a different rate.
     vec3 column=turn*(q-up*(h-2.)*.48+.93*(cell.brg-.5)+system.grg*3.8);
@@ -227,18 +268,9 @@ float density(vec3 p,float foot,bool coarse){
       fine+=.81*(crest.r-.5)*(1.-smoothstep(.13,.35,foot));
     }
   }
-  float textureValue=.29*(system.r-.5)+.48*(cell.g-.5)+.69*(lump-.5)+.83*(fine-.5);
-  // The smallest elements sculpt boundaries. Keep a solid core in cloud
-  // interiors while allowing broken cells in between rising columns.
-  float dry=.25*(1.-smoothstep(0.,.12,c));
-  float cloud=c+textureValue-.36*(1.-shape)-.027-dry;
-  // A convective field is a collection of opaque, sunlit cores. Marine
-  // sheets carry less contrast and allow more light through the gaps.
-  float broken=smoothstep(.2,.89,cumulus+.34*cell.r);
-  float cellMask=.22*(cell.b-.5)+.21*(structure.g-.5)-.104;
-  cloud+=(1.-f.w)*(cellMask*broken-.03);
+  cloud+=.83*(fine-.5);
   float softness=mix(.61-.18*broken,.83,f.w);
-  float extinction=smoothstep(mix(.05,.018,f.w),softness,cloud)*(.66+1.26*c);
+  float extinction=smoothstep(threshold,softness,cloud)*(.66+1.26*c);
   return ice+profile.w*shape*extinction*smoothstep(0.,.065,c)*(.66+.57*sat(z*1.9));
 }
 float shadow(vec3 p, float h, float u, int steps,float foot){
@@ -257,9 +289,10 @@ float shadow(vec3 p, float h, float u, int steps,float foot){
   return exp(-occ);
 }
 
-// Integrate both particle populations along the same ray. Cloud shadows
-// modulate low-altitude in-scattering even at points in clear air.
-void lower(inout Ray ray,vec3 ro,vec3 rd,float start,float end){
+// Sample positions through the cloud layer. The occlusion pass and the final
+// image traverse identical groups of four intervals.
+struct March {float count,bend,scale;};
+March intervals(vec3 ro,vec3 rd,float start,float end){
   // Resolve the same density at telephoto scale. Pick the spacing from
   // projected kilometers per pixel, regardless of interaction state.
   float zoom=1.-smoothstep(.014,.16,pixelSize*altitude);
@@ -267,57 +300,80 @@ void lower(inout Ray ray,vec3 ro,vec3 rd,float start,float end){
   // A quadratic change of variable resolves low, shallow cloud even at
   // long focal lengths. Return to uniform path length at the limb.
   float bend=.77*smoothstep(.04,.4,-dot(rd,normalize(ro+rd*end)));
-  float scale=(end-start)/count;
-  float occ=1., mu=0.;
-  vec3 direct=vec3(0.);
-  float ambient=0.;
+  return March(count,bend,(end-start)/count);
+}
+float sunlight(vec3 mid,float a,float mu,float foot){
+  if(mu>-.09 && mu<.43 && a<thick && reach>0.)return shadow(mid,a,mu,30,foot);
+  return 1.;
+}
+
+#ifndef OCCLUSION
+// Integrate both particle populations along the same ray. Cloud shadows
+// modulate low-altitude in-scattering even at points in clear air.
+void lower(inout Ray ray,vec3 ro,vec3 rd,float start,float end,bool gridded){
+  March m=intervals(ro,rd,start,end);
   float source=.14+.137*hg(muView,.61)+.10*hg(muView,-.32);
-  for(int j=0;j<256;j++){
-    float left=count-float(j);
+  vec2 grid=(gl_FragCoord.xy-.5)/stride+.5;
+  grid/=vec2(textureSize(occlusion,0).xy);
+  float local=1.;
+  for(int g=0;g<64;g++){
+    float index=float(g)*4.;
+    float left=m.count-index;
     if(left<=0. || ray.trans.r<.004)break;
-    float u=float(j)/count;
-    float begin=start+float(j)*scale*(1.+bend*(1.-u));
-    float portion=min(1.,left);
-    float ds=portion*scale*(1.+bend*(1.-2.*u-portion/count));
-    // A fixed low discrepancy sequence breaks up coherent slices on
-    // shallow rays. Every pixel traverses the same ordered intervals.
-    float t=begin+(.32+.36*fract(float(j)*.618034))*ds;
-    vec3 p=ro+rd*t;
-    float foot=max(.41*ds,pixelSize*t*.84);
-    if(j%4==0){
-      float group=min(4.,left);
-      float len=group*scale*(1.+bend*(1.-2.*u-group/count));
-      vec3 mid=ro+rd*(begin+.5*len);
-      float a=max(.0,length(mid)-R);
-      mu=dot(normalize(mid),sun);
-      ambient=smoothstep(-.11,.21,mu);
-      direct=lightColor(mu,a);
-      occ=1.;
-      if(mu>-.09 && mu<.43 && a<thick && reach>0.)
-        occ=shadow(mid,a,mu,30,foot);
-      air(ray,mid,a,len,mix(1.,.05+.95*occ,reach));
+    float u=index/m.count;
+    float begin=start+index*m.scale*(1.+m.bend*(1.-u));
+    float group=min(4.,left);
+    float len=group*m.scale*(1.+m.bend*(1.-2.*u-group/m.count));
+    vec3 mid=ro+rd*(begin+.5*len);
+    float a=max(.0,length(mid)-R);
+    float mu=dot(normalize(mid),sun);
+    float ambient=smoothstep(-.11,.21,mu);
+    vec3 direct=lightColor(mu,a);
+    float occ;
+    if(gridded)occ=textureLod(occlusion,vec3(grid,float(g>>2)),0.)[g&3];
+    else{
+      float ds=min(1.,left)*m.scale*(1.+m.bend*(1.-2.*u-min(1.,left)/m.count));
+      occ=sunlight(mid,a,mu,max(.41*ds,pixelSize*(begin+.32*ds)*.84));
     }
-    float c=density(p,foot,false);
-    if(c<=.0001)continue;
-    float local=1.;
-    if(mu>-.085){
-      float d=0.;
-      float s=.16;
-      for(int k=0;k<5;k++){
-        d+=density(p+sun*s,max(foot,.13*s),true)*s;
-        s*=2.35;
+    air(ray,mid,a,len,mix(1.,.05+.95*occ,reach));
+    for(int i=0;i<4;i++){
+      float j=index+float(i);
+      left=m.count-j;
+      if(left<=0. || ray.trans.r<.004)break;
+      u=j/m.count;
+      begin=start+j*m.scale*(1.+m.bend*(1.-u));
+      float portion=min(1.,left);
+      float ds=portion*m.scale*(1.+m.bend*(1.-2.*u-portion/m.count));
+      // A fixed low discrepancy sequence breaks up coherent slices on
+      // shallow rays. Every pixel traverses the same ordered intervals.
+      float t=begin+(.32+.36*fract(j*.618034))*ds;
+      vec3 p=ro+rd*t;
+      float foot=max(.41*ds,pixelSize*t*.84);
+      float c=density(p,foot,false);
+      if(c<=.0001)continue;
+      float a=1.-exp(-c*ds);
+      // Samples adding less than a thousandth of the pixel reuse the last
+      // shading value. This is well below one 8-bit step.
+      if(mu<=-.085)local=1.;
+      else if(ray.trans.r*a>.001){
+        float d=0.;
+        float s=.16;
+        for(int k=0;k<5;k++){
+          d+=density(p+sun*s,max(foot,.13*s),true)*s;
+          s*=2.35;
+        }
+        local=exp(-d*.93);
       }
-      local=exp(-d*.93);
+      float multiple=.38+.36*sqrt(max(0.,mu))+.26*local;
+      vec3 fill=vec3(.116,.169,.254)*ambient*multiple;
+      float side=.29+.76*max(0.,mu)+source;
+      vec3 radiance=fill+direct*side*(.058+.71*local+.232*pow(local,.22))*(.6+.4*occ);
+      ray.light+=ray.trans*radiance*a;
+      ray.trans*=1.-a;
     }
-    float a=1.-exp(-c*ds);
-    float multiple=.38+.36*sqrt(max(0.,mu))+.26*local;
-    vec3 fill=vec3(.116,.169,.254)*ambient*multiple;
-    float side=.29+.76*max(0.,mu)+source;
-    vec3 radiance=fill+direct*side*(.058+.71*local+.232*pow(local,.22))*(.6+.4*occ);
-    ray.light+=ray.trans*radiance*a;
-    ray.trans*=1.-a;
   }
 }
+#endif
 
 // Both the bundled and streamed mosaics store reflectance plus a water
 // mask. Fade between complete materials so shorelines and glint agree.
@@ -439,7 +495,15 @@ vec3 space(vec3 rd,float viewHeight,float visibility){
   return color;
 }
 
+void prepare(float pixel){
+  farView=smoothstep(980.,4000.,altitude);
+  pixelSize=pixel;
+  thick=max(13.,max(1.76+depth*11.8,1.46*weather.x+weather.y*1.62+weather.z*1.44));
+}
+
+#ifndef OCCLUSION
 vec3 simulate(vec3 rd,float pixel){
+  prepare(pixel);
   muView=dot(rd,sun);
   phaseR=.1875*(1.+sq(muView));
   phaseM=.212*hg(muView,.77)+.038*hg(muView,.93);
@@ -465,16 +529,17 @@ vec3 simulate(vec3 rd,float pixel){
   Ray ray=Ray(vec3(0.),vec3(1.));
   // A continuous crossfade of radiance AND transmission. Both paths
   // integrate the same air above the cloud tops and use the same surface.
-  farView=smoothstep(980.,4000.,altitude);
-  pixelSize=pixel;
-  thick=max(13.,max(1.76+depth*11.8,1.46*weather.x+weather.y*1.62+weather.z*1.44));
   vec2 layer=span(eye,rd,R+thick);
   float entry=min(layer.x,stop);
   upper(ray,eye,rd,start,entry,hit?16:26);
   if(layer.y>0.){
     Ray distant=ray;
     if(farView<1.){
-      lower(ray,eye,rd,entry,min(layer.y,stop));
+      // Path lengths change abruptly at the limb and at the top of the
+      // layer. Pixels beside those edges trace their own shadow rays.
+      float margin=1.1*stride*pixel*max(range*max(0.,-dot(eye,rd)/range),1.);
+      bool gridded=stride>0. && min(abs(tangent),abs(tangent-thick))>margin;
+      lower(ray,eye,rd,entry,min(layer.y,stop),gridded);
       if(!hit)upper(ray,eye,rd,layer.y,stop,14);
     }
     if(farView>0.){
@@ -520,9 +585,53 @@ vec3 simulate(vec3 rd,float pixel){
   return result;
 }
 
+#endif
+
+vec3 direction(vec2 pixel){
+  vec2 xy=pixel/resolution-.5-offset;
+  return normalize(axes*vec3(xy*sensor,1.));
+}
+
+#ifdef OCCLUSION
+// Transmittance toward the Sun for each group of intervals, four to a texel.
+void main(){
+  prepare(sensor.x/resolution.x);
+  vec3 rd=direction((gl_FragCoord.xy-.5)*stride+.5);
+  float occ[32];
+  for(int i=0;i<32;i++)occ[i]=1.;
+  vec2 earth=span(eye,rd,R);
+  vec2 layer=span(eye,rd,R+thick);
+  if(layer.y>0.){
+    float stop=earth.y>0.?earth.x:1e7;
+    float start=min(max(0.,layer.x),stop);
+    March m=intervals(eye,rd,start,min(layer.y,stop));
+    for(int g=0;g<32;g++){
+      float j=(float(g)+firstSlice)*4.;
+      float left=m.count-j;
+      if(left<=0.)break;
+      float u=j/m.count;
+      float begin=start+j*m.scale*(1.+m.bend*(1.-u));
+      float group=min(4.,left);
+      float len=group*m.scale*(1.+m.bend*(1.-2.*u-group/m.count));
+      float ds=min(1.,left)*m.scale*(1.+m.bend*(1.-2.*u-min(1.,left)/m.count));
+      vec3 mid=eye+rd*(begin+.5*len);
+      occ[g]=sunlight(mid,max(0.,length(mid)-R),dot(normalize(mid),sun),
+                      max(.41*ds,pixelSize*(begin+.32*ds)*.84));
+    }
+  }
+  slices[0]=vec4(occ[0],occ[1],occ[2],occ[3]);
+  slices[1]=vec4(occ[4],occ[5],occ[6],occ[7]);
+  slices[2]=vec4(occ[8],occ[9],occ[10],occ[11]);
+  slices[3]=vec4(occ[12],occ[13],occ[14],occ[15]);
+  slices[4]=vec4(occ[16],occ[17],occ[18],occ[19]);
+  slices[5]=vec4(occ[20],occ[21],occ[22],occ[23]);
+  slices[6]=vec4(occ[24],occ[25],occ[26],occ[27]);
+  slices[7]=vec4(occ[28],occ[29],occ[30],occ[31]);
+}
+#else
 void main(){
   vec2 xy=gl_FragCoord.xy/resolution-.5-offset;
-  vec3 rd=normalize(axes*vec3(xy*sensor,1.));
+  vec3 rd=direction(gl_FragCoord.xy);
   vec3 color=simulate(rd,sensor.x/resolution.x);
   color*=exp2(exposure)*(1.-.21*dot(xy,xy));
   color=max(vec3(0.),mix(vec3(dot(color,vec3(.21,.72,.07))),color,saturation));
@@ -536,3 +645,5 @@ void main(){
   color*=mix(balance,vec3(1.),smoothstep(.64,1.,min(color.r,min(color.g,color.b))));
   frag=vec4(color,1.);
 }
+
+#endif

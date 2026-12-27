@@ -21,7 +21,6 @@ export async function createRenderer(canvas, progress = () => {}) {
     powerPreference: 'high-performance',
   })
   if (!gl) throw Error('WebGL 2 is unavailable. Enable graphics acceleration in your browser.')
-  const program = gl.createProgram()
   const textures = new Map(),
     maps = {}
   const ready = []
@@ -37,12 +36,12 @@ export async function createRenderer(canvas, progress = () => {}) {
     'turbulence',
     'localMap',
     'oldMap',
+    'occlusion',
   ]
-  function shader(kind, src) {
+  function shader(program, kind, src) {
     const s = gl.createShader(kind)
     gl.shaderSource(s, src)
     gl.compileShader(s)
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s))
     gl.attachShader(program, s)
   }
   const image = async (path) =>
@@ -132,17 +131,46 @@ export async function createRenderer(canvas, progress = () => {}) {
   asset('deck', upload('assets/clouds.jpg', true, true))
   asset('normals', upload('assets/relief.jpg', false, true))
   asset('turbulence', volume())
-  shader(gl.VERTEX_SHADER, vertex)
-  shader(gl.FRAGMENT_SHADER, await (await get('planet.frag')).text())
-  gl.linkProgram(program)
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program))
-  gl.useProgram(program)
-  const loc = {}
-  for (let i = 0; i < gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS); i++) {
-    const { name } = gl.getActiveUniform(program, i)
-    loc[name] = gl.getUniformLocation(program, name)
+  const source = await (await get('planet.frag')).text()
+  function build(define = '') {
+    const program = gl.createProgram()
+    shader(program, gl.VERTEX_SHADER, vertex)
+    shader(program, gl.FRAGMENT_SHADER, source.replace('\n', '\n' + define))
+    gl.linkProgram(program)
+    return program
   }
-  slots.forEach((name, i) => gl.uniform1i(loc[name], i))
+  function finish(program) {
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      if (gl.isContextLost()) throw Error('Graphics context lost during startup. Reload to try again.')
+      const logs = gl.getAttachedShaders(program).map((s) => gl.getShaderInfoLog(s))
+      throw Error([gl.getProgramInfoLog(program), ...logs].join('\n'))
+    }
+    gl.useProgram(program)
+    const loc = {}
+    for (let i = 0; i < gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS); i++) {
+      const { name } = gl.getActiveUniform(program, i)
+      loc[name] = gl.getUniformLocation(program, name)
+    }
+    slots.forEach((name, i) => gl.uniform1i(loc[name] ?? null, i))
+    return { program, loc }
+  }
+  // Start both compilations before waiting for either one.
+  const [beauty, shade] = [build(), build('#define OCCLUSION\n')].map(finish)
+
+  // Sunlight reaching each interval of the view rays, on a coarse screen grid.
+  // Four intervals share a texel, and the layers are attached eight at a time.
+  const grid = { fbo: gl.createFramebuffer(), stride: 4 }
+  function resizeGrid(w, h) {
+    w = Math.ceil(w / grid.stride) + 1
+    h = Math.ceil(h / grid.stride) + 1
+    if (grid.w === w && grid.h === h) return
+    gl.deleteTexture(maps.occlusion || null)
+    maps.occlusion = gl.createTexture()
+    gl.activeTexture(gl.TEXTURE0 + slots.indexOf('occlusion'))
+    setup(gl.TEXTURE_2D_ARRAY, maps.occlusion, false, false)
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, w, h, 16)
+    Object.assign(grid, { w, h })
+  }
   const [frames, cities] = await regions
   const bounds = { ...frames, ...cities }
   await Promise.all(ready)
@@ -242,60 +270,90 @@ export async function createRenderer(canvas, progress = () => {}) {
         textures.delete(path)
       }
     }
+    resizeGrid(w, h)
+    const aspect = w / h
+    const sensorWidth = opts.sensor ?? (36 / cam[6]) * Math.max(1, aspect / s.aspect)
     slots.forEach((name, i) => {
       gl.activeTexture(gl.TEXTURE0 + i)
+      if (name === 'occlusion') return gl.bindTexture(gl.TEXTURE_2D_ARRAY, maps.occlusion)
       gl.bindTexture(name === 'turbulence' ? gl.TEXTURE_3D : gl.TEXTURE_2D, maps[name] || maps.oceans)
     })
+    const apply = ({ program, loc }) => {
+      gl.useProgram(program)
+      gl.uniform3fv(loc.eye, eye)
+      gl.uniform3fv(loc.sun, unit(s.sun[0], s.sun[1] + (opts.sun || 0)))
+      gl.uniformMatrix3fv(loc.axes, false, axes)
+      gl.uniformMatrix3fv(loc.anchorAxes, false, base.axes)
+      gl.uniform3fv(loc.anchor, base.eye)
+      gl.uniform2f(loc.frame, s.camera[6] / 36, (-s.aspect * s.camera[6]) / 36)
+      gl.uniform2f(loc.resolution, w, h)
+      gl.uniform2f(loc.sensor, sensorWidth, sensorWidth / aspect)
+      gl.uniform2f(loc.offset, 0, opts.offset || 0)
+      const depth = opts.depth ?? 1
+      gl.uniform4fv(loc.weather, [s.weather[0], s.weather[1] * depth, s.weather[2] * depth, s.weather[3]])
+      gl.uniform4fv(loc.rect, bounds[region] || [0, 0, 1, 1])
+      const windowOf = (image) =>
+        streamed && image ? [image.x, image.y, image.tiles, image.size] : [0, 0, 0, 0]
+      gl.uniform4fv(loc.localRect, windowOf(loaded))
+      gl.uniform4fv(loc.oldRect, windowOf(previous))
+      gl.uniform1f(loc.transition, fade * fade * (3 - 2 * fade))
+      let detail = 0
+      if (maps.tile) {
+        const [w, b, e, n] = bounds[region]
+        const center = footprint(cam)
+        const dx = Math.abs(((center.lon * 180) / Math.PI - w) / (e - w) - 0.5)
+        const dy = Math.abs(((center.lat * 180) / Math.PI - b) / (n - b) - 0.5)
+        detail = clamp((1.1 - Math.max(dx, dy)) / 0.6, 0, 1)
+      }
+      const [ev, air, width, spec, sat] = s.film
+      const distance = clamp((cam[2] - 480) / 4000, 0, 1)
+      gl.uniform3fv(
+        loc.balance,
+        s.response.slice(0, 3).map((v) => v * (1 - distance) + distance),
+      )
+      gl.uniform1f(loc.contrast, s.response[3] * (1 - distance) + distance)
+      const params = {
+        controls: maps.field ? (opts.guidance ?? 1) : 0,
+        detail,
+        altitude: cam[2],
+        depth,
+        exposure: (opts.exposure ?? 0) + ev * (1 - distance),
+        haze: air * (opts.haze ?? 1),
+        amount: opts.clouds ?? 1,
+        glint: spec * (opts.glint ?? 1),
+        roughness: width,
+        saturation: sat,
+        reach: opts.shadows ?? 1,
+        wind: opts.wind ?? 0,
+      }
+      for (const [name, value] of Object.entries(params)) gl.uniform1f(loc[name], value)
+      gl.uniform1f(loc.stride, grid.stride)
+    }
+    // The distant shell has no volumetric shadows to share.
+    const shadows = cam[2] < 4000 && (opts.clouds ?? 1) > 0 && (opts.shadows ?? 1) > 0
+    if (shadows) {
+      const active = gl.TEXTURE0 + slots.indexOf('occlusion')
+      gl.activeTexture(active)
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, null)
+      apply(shade)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, grid.fbo)
+      gl.viewport(0, 0, grid.w, grid.h)
+      const pixel = (sensorWidth / w) * cam[2]
+      const passes = pixel < 0.12 ? 2 : 1
+      for (let pass = 0; pass < passes; pass++) {
+        for (let i = 0; i < 8; i++)
+          gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, maps.occlusion, 0, pass * 8 + i)
+        gl.drawBuffers(Array.from({ length: 8 }, (_, i) => gl.COLOR_ATTACHMENT0 + i))
+        gl.uniform1f(shade.loc.firstSlice, pass * 32)
+        gl.drawArrays(gl.TRIANGLES, 0, 3)
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+      gl.activeTexture(active)
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, maps.occlusion)
+    }
+    apply(beauty)
+    if (!shadows) gl.uniform1f(beauty.loc.stride, 0)
     gl.viewport(0, 0, w, h)
-    gl.uniform3fv(loc.eye, eye)
-    gl.uniform3fv(loc.sun, unit(s.sun[0], s.sun[1] + (opts.sun || 0)))
-    gl.uniformMatrix3fv(loc.axes, false, axes)
-    gl.uniformMatrix3fv(loc.anchorAxes, false, base.axes)
-    gl.uniform3fv(loc.anchor, base.eye)
-    gl.uniform2f(loc.frame, s.camera[6] / 36, (-s.aspect * s.camera[6]) / 36)
-    gl.uniform2f(loc.resolution, w, h)
-    const aspect = w / h
-    const scale = opts.sensor ?? (36 / cam[6]) * Math.max(1, aspect / s.aspect)
-    gl.uniform2f(loc.sensor, scale, scale / aspect)
-    gl.uniform2f(loc.offset, 0, opts.offset || 0)
-    const depth = opts.depth ?? 1
-    gl.uniform4fv(loc.weather, [s.weather[0], s.weather[1] * depth, s.weather[2] * depth, s.weather[3]])
-    gl.uniform4fv(loc.rect, bounds[region] || [0, 0, 1, 1])
-    const windowOf = (image) =>
-      streamed && image ? [image.x, image.y, image.tiles, image.size] : [0, 0, 0, 0]
-    gl.uniform4fv(loc.localRect, windowOf(loaded))
-    gl.uniform4fv(loc.oldRect, windowOf(previous))
-    gl.uniform1f(loc.transition, fade * fade * (3 - 2 * fade))
-    let detail = 0
-    if (maps.tile) {
-      const [w, b, e, n] = bounds[region]
-      const center = footprint(cam)
-      const dx = Math.abs(((center.lon * 180) / Math.PI - w) / (e - w) - 0.5)
-      const dy = Math.abs(((center.lat * 180) / Math.PI - b) / (n - b) - 0.5)
-      detail = clamp((1.1 - Math.max(dx, dy)) / 0.6, 0, 1)
-    }
-    const [ev, air, width, spec, sat] = s.film
-    const distance = clamp((cam[2] - 480) / 4000, 0, 1)
-    gl.uniform3fv(
-      loc.balance,
-      s.response.slice(0, 3).map((v) => v * (1 - distance) + distance),
-    )
-    gl.uniform1f(loc.contrast, s.response[3] * (1 - distance) + distance)
-    const params = {
-      controls: maps.field ? (opts.guidance ?? 1) : 0,
-      detail,
-      altitude: cam[2],
-      depth,
-      exposure: (opts.exposure ?? 0) + ev * (1 - distance),
-      haze: air * (opts.haze ?? 1),
-      amount: opts.clouds ?? 1,
-      glint: spec * (opts.glint ?? 1),
-      roughness: width,
-      saturation: sat,
-      reach: opts.shadows ?? 1,
-      wind: opts.wind ?? 0,
-    }
-    for (const [name, value] of Object.entries(params)) gl.uniform1f(loc[name], value)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
     return fade < 1
   }
