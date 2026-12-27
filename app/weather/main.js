@@ -132,6 +132,16 @@ function readout(status) {
   $('in').disabled = span <= minimum
   $('out').disabled = span >= globeSpan()
   $('dive').textContent = span <= 180 ? 'Return to orbit' : 'Dive into clouds'
+  // The targeted descent ends over the only reference with the same scan and position.
+  const matched = span < 60 && Math.abs(lat + 9.4) < 0.14 && Math.abs(lon + 151.6) < 0.14
+  const url = matched
+    ? '../cloud-lab/?scene=descent&view=compare&before=1&km=' + (span < 7 ? 4 : span < 19 ? 12 : 32)
+    : '../cloud-lab/'
+  const lab = $('labLink')
+  if (lab.getAttribute('href') !== url) {
+    lab.href = url
+    lab.firstElementChild.textContent = matched ? 'Compare Sentinel' : 'Cloud lab'
+  }
   const km = span / innerHeight
   const ideal = (innerWidth > 600 ? 140 : 86) * km
   const magnitude = 10 ** Math.floor(Math.log10(ideal))

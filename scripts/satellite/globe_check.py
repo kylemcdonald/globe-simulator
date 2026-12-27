@@ -77,6 +77,7 @@ def run(page, url):
     location = idle()
     assert location["km"] == 24 and {"8", "32"} <= tiles, (location, tiles)
     assert page.inner_text("#kind") == "Procedural detail"
+    assert "scene=descent" in page.get_attribute("#labLink", "href")
     first = shot()
     page.keyboard.down("Space")
     idle()

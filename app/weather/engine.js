@@ -104,7 +104,9 @@ export async function engine(canvas, refresh, stage) {
     }
     const img = await createImageBitmap(await r.blob(), opts)
     texture(name, unit, t, true, true)
-    gl.texImage2D(t, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img)
+    // Only the red component of the coast mask is ever sampled.
+    if (name === 'water') gl.texImage2D(t, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, img)
+    else gl.texImage2D(t, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img)
     gl.generateMipmap(t)
     img.close()
     completed()

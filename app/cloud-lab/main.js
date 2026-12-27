@@ -128,6 +128,8 @@ function setURL() {
   const url = new URL(location.href)
   url.searchParams.set('scene', scene.key)
   url.searchParams.set('view', view)
+  if (visibleWidth() !== frameWidths()[0]) url.searchParams.set('km', visibleWidth())
+  else url.searchParams.delete('km')
   if (versions && view === 'compare') url.searchParams.set('before', '1')
   else url.searchParams.delete('before')
   history.replaceState(null, '', url)
@@ -274,6 +276,7 @@ function zoom(km, dx = 0, dy = 0) {
     pan(x + old * dx, y + old * dy)
   }
   update()
+  setURL()
 }
 function reset() {
   pause()
@@ -286,6 +289,7 @@ function reset() {
   stage.style.setProperty('--cut', '50%')
   $('channel').value = channel = 0
   update()
+  setURL()
 }
 
 function scoreTable() {
@@ -667,6 +671,8 @@ async function init() {
     .then((r) => (r.ok ? r.json() : null))
     .catch(() => null)
   await loadScene(start.get('scene') || 'descent')
+  const km = Number(start.get('km'))
+  if (scene && frameWidths().includes(km)) zoom(km)
   ;[results, appearance] = await Promise.all([stats, distances])
   $('images').hidden = !results?.images
   if (results) scoreTable()

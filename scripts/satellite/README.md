@@ -2,7 +2,7 @@
 
 ## Explore a full Earth
 
-Open `/weather/` on the simulator server. Drag to rotate. Scroll or pinch to zoom toward a cloud. **Dive into clouds** starts a flight to the Line Islands from the initial view and zooms toward the current center from other locations. **Fly to** offers storm systems, the date line, the night side, the Arctic and coordinate entry. The URL preserves the view, layer and random seed. Try `?lon=-126.18&lat=31.36&km=1800` or `?lon=-151.6&lat=-9.4&km=24`. Here `km` is the vertical extent of the orthographic view in its center plane.
+Open `/weather/` on the simulator server. Drag to rotate. Scroll or pinch to zoom toward a cloud. **Dive into clouds** starts a flight to the Line Islands from the initial view and zooms toward the current center from other locations. At the end of the guided dive, **Compare Sentinel** opens the earlier and current regional renderers alongside the observed 32 km scene. **Fly to** offers storm systems, the date line, the night side, the Arctic and coordinate entry. The URL preserves the view, layer and random seed. Try `?lon=-126.18&lat=31.36&km=1800` or `?lon=-151.6&lat=-9.4&km=24`. Here `km` is the vertical extent of the orthographic view in its center plane.
 
 **Composite** transitions from an orbital view to the learned cloud field at about 2 km per rendered pixel. The finest details blend in from 510 to 95 m per rendered pixel. With the globe focused, hold Space to suppress them, or toggle **Detail** and regenerate the seed. The resynthesis stays anchored to the sphere as the camera moves. **Visible** and **Infrared** bypass procedural clouds. Press H for a clean view and 0 to return to the Pacific.
 
@@ -79,7 +79,7 @@ A bright pixel exceeds 0.38 on the normalized display scale. The bright footprin
 
 On the six new passes, the patch distance fell in five cases and the edge distance fell in six. At 1 km the updated simulation has a mean absolute error of 20.43, compared with 26.21 for raw red. At 10 m the updated error is 22.21. Bright area error is 1.51 percentage points and overlap is 0.524. The two Alaskan scenes still have large errors in brightness. The new samples are six dates at two locations, too few to extrapolate these gains worldwide.
 
-On an RTX 5090 using Chromium and Vulkan the globe zoom test sustained 60 animation callbacks per second over 120 intervals at 1,200 × 800 with a 95th-percentile interval of 16.7 ms. The animated Guadalupe deck test ran at 60 callbacks per second at 1,056 × 1,056. These are local measurements with data loaded. They exclude network startup and offline inference.
+On an RTX 5090 using Chromium and Vulkan the globe zoom test sustained 60 animation callbacks per second over 120 intervals at 1,200 × 800 with a 95th-percentile interval of 16.8 ms. The animated Guadalupe deck test ran at 60 callbacks per second at 1,056 × 1,056. These are local measurements with data loaded. They exclude network startup and offline inference.
 
 ## Reproduce
 
