@@ -22,6 +22,7 @@ export const places = [
   ['tokyo', 'Tokyo', 35.65, 139.77, 225, 25, 13, 48],
 ].map(([key, title, lat, lon, lens, tilt, bearing, solarOffset]) => ({
   ...scenes[0],
+  utc: '2025-04-24T15:46:00Z',
   city: key,
   region: key,
   title,

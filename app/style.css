@@ -455,6 +455,27 @@ output {
   font: 12px var(--mono);
   color: var(--accent);
 }
+#stages:not([hidden]) {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  margin: 14px 0;
+  border-radius: 10px;
+  background: #ffffff0f;
+}
+#stages button {
+  flex: 1;
+  height: 30px;
+  font-size: 13px;
+  border-radius: 8px;
+}
+#stages button:hover {
+  background: #ffffff17;
+}
+#stages button[aria-pressed='true'] {
+  background: #ffffff2b;
+  color: white;
+}
 #sliders input {
   width: 100%;
   margin: 5px 0 0;

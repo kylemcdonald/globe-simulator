@@ -67,7 +67,7 @@ window.sample=async ({city,lat,lon,height,lens,tilt,bearing,frame,zoom,limb,tile
     if(loaded)await new Promise(done=>setTimeout(done,540))
     engine.stream(null)
   }
-  engine.render(s,cam,view,region)
+  await engine.complete(()=>engine.render(s,cam,view,region))
   if(engine.gl.getError())throw Error('GL draw failed')
   return [canvas.toDataURL().split(',')[1],loaded,cam]
 }

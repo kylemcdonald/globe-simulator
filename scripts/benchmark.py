@@ -41,8 +41,7 @@ window.bench = async ([index, w, h, count, rate]) => {
   const region = engine.regionAt(scene, scene.camera)
   await engine.prepare(scene, region)
   const view = layout(scene, scene.camera, scene.camera[2], w / h)
-  if (scene.flight) engine.fly(0)
-  else engine.render(scene, scene.camera, view, region)
+  await engine.complete(() => (scene.flight ? engine.fly(0) : engine.render(scene, scene.camera, view, region)))
   finish()
   // Start with settled map detail and exposure. Include map changes during motion.
   if (region) await new Promise(resolve => setTimeout(resolve, 610))

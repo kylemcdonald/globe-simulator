@@ -21,14 +21,21 @@ await engine.prepare(scenes[0])
 canvas.width=768
 canvas.height=512
 // A fixed exposure leaves only the clouds to change.
-window.view=(lat,lon,tilt,u,now)=>{
+window.view=async(lat,lon,tilt,u,now)=>{
   const height=12000*(6/12000)**u
   const s={...scenes[0],sun:[.6*lat,lon-45]}
-  const busy=engine.render(s,lookAt(lat,lon,height,tilt*u,40,35),{sensor:36/35,now,live:true,stops:-2})
+  let busy=engine.render(s,lookAt(lat,lon,height,tilt*u,40,35),{sensor:36/35,now,live:true,stops:-2})
   if(engine.gl.getError())throw Error('GL draw failed')
-  return [canvas.toDataURL('image/png').split(',')[1],height,busy]
+  const shot=canvas.toDataURL('image/png').split(',')[1]
+  // Parts of the satellite scan arrive after this frame, so the next one has to dissolve them in.
+  if(engine.sky.busy())busy=true
+  await engine.sky.settled()
+  return [shot,height,busy]
 }
 """
+
+# Latitude, longitude and final tilt. GOES-18 covers the Pacific, and the forecast draws the rest.
+PLACES = {"atlantic": (12, -40, 0), "indian": (-35, 80, 55), "pacific": (-9.4, -151.6, 50)}
 
 
 def run(page, name, lat, lon, tilt, clock):
@@ -83,17 +90,16 @@ def run(page, name, lat, lon, tilt, clock):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     browser_options(parser)
-    parser.add_argument("--place", choices=["atlantic", "indian"], help="Check only one place")
+    parser.add_argument("--place", choices=PLACES, help="Check only one place")
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as pw:
         browser, page = launch(pw, args)
         page.on("pageerror", lambda error: print(error, flush=True))
         harness(page, args.url, "!!window.view", HARNESS)
-        if args.place != "indian":
-            run(page, "atlantic", 12, -40, 0, 1e6)
-        if args.place != "atlantic":
-            run(page, "indian", -35, 80, 55, 1e8)
+        for i, name in enumerate(PLACES):
+            if args.place in (None, name):
+                run(page, name, *PLACES[name], 1e6 + 1e8 * i)
         browser.close()
     print("Passed. Wrote contact sheets to", OUT)
 

@@ -1,4 +1,41 @@
-# Cloud globe and Cloud lab
+# Satellite clouds: main globe, Cloud globe and Cloud lab
+
+## Clouds for the main globe
+
+The main simulator at `/` grows its clouds from geostationary scans. `sky.py` prepares them, `app/sky.js` streams them and `app/observed.glsl` turns them into volumes. Nothing from a photograph or from Sentinel-2 enters the scene. Sentinel-2 images only trained the network and serve as a reference in the checks.
+
+1. `scans.py` downloads the scan closest in time to each ISS photograph and the next one, for motion. It uses GOES-16, GOES-18, GOES-19 and Himawari-9, all without credentials.
+2. The network from Cloud lab predicts the mean, contrast and skewness of brightness below the resolution of the red band.
+3. Cirrus bands, infrared temperatures and the cloud products separate ice from the low cloud below it. Himawari has no cirrus band, so there the ice comes from infrared temperatures and is coarser. Red light that the air scatters over clear sea is subtracted from the Himawari scans.
+4. Each layer moves from where the satellite saw it to the ground below, which corrects the parallax of its height. Optical flow and forecast winds then carry it to the minute of the photograph.
+5. The result goes to `data/sky/public/<name>/` as WebP planes at 4 km, 2 km and 500 m. The file header of `sky.py` lists them.
+
+```sh
+.venv/bin/python scripts/satellite/scans.py
+.venv/bin/python scripts/satellite/sky.py
+.venv/bin/python scripts/satellite/windows.py
+python3 scripts/satellite/bundle.py --pack
+```
+
+`sky.py --only 617674` rebuilds one scan. The main scan of 10 March 2025 reuses the data of Cloud globe, so run `disk.py` and `passes.py` first. `bundle.py --pack` writes `data/sky/sky.zip` and records its checksum in `bundle.json`. Upload the file to a release and set the address in `bundle.json`. A checkout or the page workflow then gets the scans with `python3 scripts/satellite/bundle.py`.
+
+### Agreement with Sentinel-2C
+
+`windows.py` renders nine 48 km squares with the main renderer from the position and at the time of Sentinel-2C, as reflectance and without air. It writes the pairs to `data/checks/windows/`.
+
+| Window | Correlation at 0.5 km | Mean brightness, render | Mean brightness, Sentinel-2C |
+| --- | ---: | ---: | ---: |
+| Descent | 0.914 | 0.244 | 0.266 |
+| Storm canopy | 0.968 | 0.565 | 0.585 |
+| High plume | 0.858 | 0.471 | 0.470 |
+| Arc | 0.793 | 0.558 | 0.525 |
+| Cloud bank | 0.882 | 0.390 | 0.380 |
+| Lanes | 0.907 | 0.235 | 0.267 |
+| Cloud line | 0.955 | 0.259 | 0.285 |
+| Breaks | 0.790 | 0.178 | 0.210 |
+| Flecks | 0.812 | 0.244 | 0.277 |
+
+The correlation averages 0.875 and the mean brightness differs by 0.023 on average, on a scale from 0 to 1. On average, contrast at scales from 0.5 to 4 km is within 4% of Sentinel-2C. It is 9% too strong from 250 to 500 m, 24% from 120 to 250 m and 52% below 120 m. These windows guided the tuning of the renderer, so they are not an independent test. Below 500 m the shapes are procedural. They have similar statistics, but not the positions of real clouds.
 
 ## Explore a full Earth
 

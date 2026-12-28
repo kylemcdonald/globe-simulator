@@ -29,7 +29,7 @@ class Handler(SimpleHTTPRequestHandler):
         path = self.path.partition("?")[0]
         if path.endswith((".frag", ".glsl")):
             self.send_header("Cache-Control", "no-store")
-        elif path.startswith(("/assets/", "/photos/", "/thumbs/", "/controls/")):
+        elif path.startswith(("/assets/", "/photos/", "/thumbs/", "/controls/", "/sky/")):
             self.send_header("Cache-Control", "private, max-age=3600")
         else:
             self.send_header("Cache-Control", "no-cache")

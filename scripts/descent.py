@@ -19,8 +19,8 @@ canvas.width=WIDTH;canvas.height=HEIGHT
 const engine=await createRenderer(canvas), gl=engine.gl
 const pixel=new Uint8Array(4),sync=()=>gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel)
 // A fixed exposure for the check of continuity. Playback eases it.
-window.capture=(t,quality)=>{
-  engine.fly(t,quality?{stops:-.7}:{})
+window.capture=async(t,quality)=>{
+  await engine.complete(()=>engine.fly(t,quality?{stops:-.7}:{}))
   if(gl.getError())throw Error('GL draw failed at '+t)
   return canvas.toDataURL(quality?'image/jpeg':'image/png',quality).split(',')[1]
 }

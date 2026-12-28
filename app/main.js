@@ -109,7 +109,26 @@ for (const [key, name, min, max, step, value, unit] of controls) {
     requestDraw()
   }
 }
+// How the clouds are made: what the satellite saw, the volume with its light, and the detail.
+const stages = [
+  ['picture', { picture: true }],
+  ['volume', { finer: 0 }],
+  ['detail', {}],
+]
+const stage = () => (opts.picture ? 'picture' : opts.finer === 0 ? 'volume' : 'detail')
+for (const [key, change] of stages)
+  $(key).onclick = () => {
+    pauseForInput()
+    delete opts.picture
+    delete opts.finer
+    Object.assign(opts, change)
+    updateControls()
+    requestDraw()
+  }
 function updateControls() {
+  $('stages').hidden = !engine?.sky.current
+  if (engine?.sky.current) $('scan').textContent = engine.sky.current.info.satellite
+  for (const [key] of stages) $(key).setAttribute('aria-pressed', stage() === key)
   for (const [key, , , max, , base, unit] of controls) {
     const v =
       key === 'moment' ? Math.min(elapsed / 1000, max) : key === 'tilt' ? camera.at[3] : key === 'roll' ? camera.at[5] : (opts[key] ?? base)
@@ -532,6 +551,11 @@ document.addEventListener('keydown', (e) => {
     s: () => $('adjust').click(),
     h: () => clean($('show').hidden),
     f: () => $('full').click(),
+    g: () => {
+      if (!engine.sky.current) return
+      const next = stages.findIndex(([key]) => key === stage()) + 1
+      $(stages[next % stages.length][0]).click()
+    },
     '?': () => $('info').click(),
   }
   const fn = actions[e.key.toLowerCase()]
@@ -597,6 +621,8 @@ const camera = new GrabCamera({
 camera.open(scene)
 try {
   engine = await createRenderer(canvas, () => $('loader').querySelector('progress').value++)
+  // Parts of a satellite scan arrive while the view is open.
+  engine.sky.wake = requestDraw
   await select(start, true, initialPlay ? null : initialCity)
   if ($('loader').querySelector('progress').hidden)
     throw Error($('loader').querySelector('span').textContent)

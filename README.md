@@ -1,18 +1,21 @@
 # Orbital
 
-An interactive WebGL 2 Earth with thirteen ISS Expedition 72 camera studies. The first view shows the whole planet. The camera flies from view to view, by hand or as an automatic tour that loops. The last view, **Descent**, is a 26-second flight from 487 km to 8 m above the central Pacific. One renderer draws the same Earth, air and weather in every view.
+An interactive WebGL 2 Earth with thirteen ISS Expedition 72 camera studies. The first view shows the whole planet. Where a geostationary satellite saw the scene, its scan places the clouds, and the renderer grows them as volumes with billows and wisps too small for the satellite to resolve. The camera flies from view to view, by hand or as an automatic tour that loops. The last view, **Descent**, is a 26-second flight from 487 km to 8 m above the central Pacific, through the clouds that GOES-18 recorded there. One renderer draws the same Earth, air and weather in every view.
 
-**[Open the live version](https://kylemcdonald.github.io/globe-simulator/)** in a browser with WebGL 2. GitHub Pages serves `app/` as is. Cloud globe and Cloud lab only run locally because their satellite data takes about 2.4 GB, more than Pages allows.
+**[Open the live version](https://kylemcdonald.github.io/globe-simulator/)** in a browser with WebGL 2. GitHub Pages serves `app/` together with 244 MB of satellite scans from a release of this repository. Cloud globe and Cloud lab only run locally because their data takes about 2.4 GB, more than Pages allows.
 
 ## Run
 
 Use Python 3.9 or newer.
 
 ```sh
+python3 scripts/satellite/bundle.py
 python3 serve.py --port 4178
 ```
 
-Open port 4178 on the server in a browser with WebGL 2 and graphics acceleration. Only `app/` is served. No build step, API key or package manager is needed. All tour assets are bundled. A static server can also serve this directory.
+The first command downloads the satellite scans to `app/sky/` and verifies them. It needs Python 3.11. Without the scans the app still runs, and the weather analysis draws all clouds.
+
+Open port 4178 on the server in a browser with WebGL 2 and graphics acceleration. Only `app/` is served. No build step, API key or package manager is needed. All other tour assets are in the repository. A static server can also serve this directory.
 
 The server listens on all IPv4 interfaces and has no authentication. Keep it on a trusted network. The browser makes optional requests for extra geographic tiles during close free exploration. If they fail, the bundled maps remain active. The demo runs entirely from the bundled assets.
 
@@ -40,6 +43,7 @@ Open **Adjust → Explore a city** for fourteen independent 420 km views. Direct
 | Click a photograph | Fly there. Drag on the way to stop and look around |
 | C | Reset to the fitted viewpoint and compare with the astronaut photo |
 | D | Toggle the absolute RGB difference. Darker areas match more closely |
+| G | Step through the making of the clouds: the satellite picture, the volume at the scale of the satellite, and the full detail |
 | S | Adjust the Sun, clouds, haze, ocean glint, exposure, tilt and roll |
 | Descent: drag, wheel or pinch | Leave the path and explore. Play or the flight time slider returns to it |
 | H or F | Hide the interface or toggle full screen |
@@ -57,9 +61,9 @@ Every view, from the whole globe to the water line, uses the same cloud generato
 
 ### Cloud control maps
 
-No cloud is stored as a picture or a list, and no place has rules of its own. The maps in `app/controls/` describe the air over the whole Earth, and shaders grow the kinds of cloud that such air supports.
+These maps draw every cloud outside the reach of the satellite scans: the cities, the three views of southern Africa, the Indian Ocean at the terminator, and everything beyond the limb of the satellite. No place has rules of its own. The maps in `app/controls/` describe the air over the whole Earth, and shaders grow the kinds of cloud that such air supports.
 
-The renderer rounds UTC to the nearest hour and loads four global maps from `app/controls/YYYYMMDDHH/`. The timestamp stays fixed while you explore. The cities share the overview's time. Descent retains the original 10 March 2025, 20 UTC weather. The viewer loads maps on demand and keeps the flight's hour resident.
+The renderer rounds UTC to the nearest hour and loads four global maps from `app/controls/YYYYMMDDHH/`. The timestamp stays fixed while you explore. The cities use 24 April 2025, 16 UTC. The overview and Descent share 10 March 2025, 20 UTC, the hour of the main GOES-18 scan. The viewer loads maps on demand and keeps the flight's hour resident.
 
 `scripts/analysis.py` fetches archived NOAA GFS forecasts. `scripts/controls.py` takes a lead of one to six hours from the preceding forecast cycle so that time-averaged fields are available. It uses the same formulas everywhere.
 
@@ -86,6 +90,23 @@ The renderer rounds UTC to the nearest hour and loads four global maps from `app
 
 The reference RGB images appear only in the comparison interface and filmstrip.
 
+### Clouds from satellite scans
+
+Ten scans by GOES-16, GOES-18, GOES-19 and Himawari-9 cover the overview, Descent and nine of the photographs. A scan has one sample per 500 m at best and no depth. `scripts/satellite/sky.py` turns each into two layers, low cloud and the ice above it, with brightness, contrast, height, opacity and the direction of the strands. It shifts each layer onto the ground that it covers and moves it with its wind to the time of the photograph. [The satellite notes](scripts/satellite/README.md#clouds-for-the-main-globe) describe the steps.
+
+`app/observed.glsl` grows clouds from these maps.
+
+- The procedural model of Cloud lab adds the detail that the satellite cannot resolve. Its contrast and skewness come from a network trained on pairs of GOES-18 and Sentinel-2 images.
+- Brightness decides how deep a cloud is. A lookup table inverts the light that the renderer returns for a given depth, so a cloud reflects what the satellite measured.
+- Measured cloud-top heights place the tops. Thick ice becomes a slab with towers in its brightest cores, and thin ice remains a veil.
+- The same function answers at every scale. From orbit it gives the light of the whole scene, and near the ground it gives billows that the camera can fly through.
+
+**Adjust → Satellite, Volume, Detail** or the G key shows the three stages. **Satellite** lays the raw picture on the globe. **Volume** has depth, light and shadow at the scale of the scan. **Detail** adds the rest.
+
+The overview of a scan loads first, at 4 km. Finer tiles follow for the area in view. Beyond the scan the clouds blend into those of the weather analysis.
+
+Known limits: cloud under opaque ice is a guess. The bases of clouds come from the analysis, since no satellite here sees them. Over the Indian Ocean and near the edge of day, the ice layer can look like a flat plate.
+
 ### Exposure
 
 The camera meters diffuse light from a 64 × 40 image and accounts for direct sunlight separately, using the visible solar disk and the angular field of the lens. This keeps the exposure stable as the Sun crosses the spaces between meter samples. Exposure eases toward a value that keeps bright cloud just below white. Dusk stays darker than noon. All views share one film response.
@@ -105,7 +126,7 @@ The renderer needs WebGL 2 with floating-point render targets.
 ## Descent
 
 - `app/flight.js` holds the path and Sun, triangulated from tracked features in a reference video. The flight lands near Caroline Island in the central Pacific. The sandbar is invented.
-- Its clouds are the ones that the global maps grow there. The analysis has deep convection and trade cumulus around the landing that day. They do not copy the reference.
+- Its clouds are the ones that GOES-18 recorded there at 20:20 UTC on 10 March 2025. Their fine detail is procedural and does not copy the reference.
 - Below 17 km the shadows of distant banks are shortened, to 44 km at 8 km altitude, to imitate haze filling them. This holds everywhere on Earth.
 
 `python scripts/descent.py "$SIMULATOR_URL" --reference video.mp4` renders each second beside the reference in `data/descent/` and fails if the view jumps. Quick changes, as inside a cloud, must divide into smaller steps. Add `--timing` to measure frame times instead.
@@ -146,6 +167,7 @@ python scripts/check.py "$SIMULATOR_URL"
 python scripts/survey.py "$SIMULATOR_URL"
 python scripts/zoom.py "$SIMULATOR_URL"
 python scripts/benchmark.py "$SIMULATOR_URL"
+python scripts/satellite/windows.py
 ```
 
 Set `SIMULATOR_URL` to the root URL of the running server. Use `--browser` with an existing Chromium executable and `--vulkan` for a compatible hardware-accelerated Linux setup.
@@ -155,6 +177,8 @@ The [frame-rate and photo comparisons](RESULTS.md) cover all 29 scenes. The benc
 Calibration uses contrast-normalized RootSIFT matches, robust homography inlier selection, then a spherical camera fit along an SGP4 trajectory. Four landmark-rich frames support this check. Eight horizon fits use a robust loss against an elevated blue limb. These diagnostics do not overwrite the tuned cameras.
 
 The browser check exercises controls, flights and the fading interface. It fails if more than 2% of a view burns out. It renders each frame at its original aspect ratio. It writes PNGs and `data/checks/comparison.csv` with the absolute difference of mean channel values and the RGB root-mean-square error after area averaging to 32 × 20 pixels. The latter emphasizes large-scale composition. All columns use 8-bit units. The images include features outside the scope of the model such as station hardware and optical effects. Use the comparison slider to inspect spatial mismatches.
+
+`windows.py` renders nine places from the position of Sentinel-2 and compares them with what it saw. It needs the Sentinel windows from [Cloud globe](scripts/satellite/README.md). `scripts/stills.py` renders any view to a file.
 
 The zoom check flies from 12,000 km to 6 km in two places. It fails if new detail appears at once instead of dissolving, or if the view jumps. `--place` limits it to one of them.
 
@@ -178,6 +202,7 @@ The four regional views in `app/clouds/` cover the landing at 9.4° S, 151.6° W
 
 - Astronaut photographs courtesy of the [Earth Science and Remote Sensing Unit, NASA Johnson Space Center](https://eol.jsc.nasa.gov/). Frame links are available in the viewer.
 - Historical ISS elements, subpoints and Sun coordinates from [Where the ISS at?](https://www.wheretheiss.at/w/developer).
+- Satellite scans from [NOAA GOES](https://registry.opendata.aws/noaa-goes/), public domain, and [JMA Himawari-9](https://registry.opendata.aws/noaa-himawari/), distributed by NOAA. Cloud detail learned from modified Copernicus Sentinel data 2025.
 - Weather analysis from the [NOAA Global Forecast System](https://registry.opendata.aws/noaa-gfs-bdp-pds/), public domain.
 - Global color, normal, night and specular maps adapted and repacked from [Solar System Scope](https://www.solarsystemscope.com/textures/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 - [Sentinel-2 cloudless](https://s2maps.eu/) by EOX IT Services GmbH. Contains modified Copernicus Sentinel data 2016 and 2017. The original [s2cloudless layer](https://tiles.maps.eox.at/wmts/1.0.0/WMTSCapabilities.xml) is used under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Regional mosaics are cropped, reprojected for rendering and combined with separate water masks.

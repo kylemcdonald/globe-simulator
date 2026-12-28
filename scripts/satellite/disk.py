@@ -252,7 +252,7 @@ def fields(gfs):
     return maps
 
 
-def block(maps, net, col, row, device):
+def block(maps, net, col, row, device, dusk=(0.12, 0.36), floor=0.19):
     # Evaluate at the predictor's 250 m spacing and reduce back to native red.
     pad = 49
     n = TILE + 2 * pad
@@ -280,10 +280,10 @@ def block(maps, net, col, row, device):
 
     sun = get("sun")
     vis = get("B02")
-    normal = np.maximum(0.19, sun)
+    normal = np.maximum(floor, sun)
     red = np.sqrt(np.maximum(0, vis / normal))
     night = get("night")
-    blend = smooth(0.12, 0.36, sun)
+    blend = smooth(*dusk, sun)
     mean = red
     std = np.zeros_like(red) + 0.025
     skew = np.zeros_like(red) + 0.5
@@ -329,11 +329,13 @@ def block(maps, net, col, row, device):
         skew = down(pred[3]) * 0.25 + 0.5
     land = get("land")
     # The network was fitted over water. Over land rely on the ABI cloud mask.
-    gate = np.clip(land + 0.52 * (1 - smooth(0.15, 0.6, sun)), 0, 1)
+    gate = np.clip(land + 0.52 * (1 - smooth(1.25 * dusk[0], 1.67 * dusk[1], sun)), 0, 1)
     mask = blur(np.clip(get("ACM") / 3, 0, 1), 1.2)
     mean = (1 - gate) * mean + gate * (
         0.13 + np.maximum(red - 0.22, 0) * (0.14 + 0.95 * mask)
     )
+    # Variation of the ground is not broken cloud.
+    std = std * (1 - 0.9 * gate * (1 - mask))
     mean = np.clip(mean, red - 0.21, red + 0.17)
     mean = blend * mean + (1 - blend) * (0.13 + night * 0.87)
     std = std * blend + 0.038 * (1 - blend)

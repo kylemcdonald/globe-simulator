@@ -195,7 +195,10 @@ float share(float energy,float blur){return 1./(1.+exp(-clamp((energy-.56)/(.59*
 // Weather at the scale of one level: the control maps, plus what they leave open. Single
 // storm towers and the breaks between groups of clouds are added here.
 export const weather = lattice + `
-uniform float layer,resolution,amount,relief,drift;
+uniform float layer,resolution,drift;
+#ifndef OBSERVED
+uniform float amount,relief;
+#endif
 layout(location=0) out vec4 low;  // cover, top (km), ice, sheet
 layout(location=1) out vec4 high; // middle cover, middle base, middle depth, cloud base
 struct Air{vec4 cover,low,deep;};
@@ -215,7 +218,15 @@ void main(){
   // Winds fold the edges of the maps, which are only known every 14 km.
   vec3 fold=((noiseAt(n+.7,190.,foot)-MEAN)*44.+(noiseAt(n+.2,71.,foot)-MEAN)*22.)/R;
   Air a=airAt(normalize(n+fold),foot*.8);
-  float base=a.low.g,vigor=a.cover.a;
+  float base=a.low.g;
+#ifdef OBSERVED
+  // Where a satellite sees the clouds, the forecast only tells the height of their base.
+  Seen s=look(n,foot);
+  a.cover*=1.-ramp(.1,.7,s.weight);
+  base=mix(base,min(base,max(LOWEST+.02,s.low-.35)),s.weight);
+  a.deep.r=mix(a.deep.r,max(base+.6,s.high-.6),step(.1,s.weight));
+#endif
+  float vigor=a.cover.a;
   low=vec4(a.cover.g,a.low.r,a.cover.b,a.low.b);
   high=vec4(a.cover.r,a.deep.r,a.deep.g,base);
   // Clouds gather in groups of tens of kilometers and leave clear lanes. Each layer has its own.
@@ -241,7 +252,7 @@ void main(){
   float other=(noiseAt(n+.57,83.,foot).z-.5)*1.4+(noiseAt(n+.92,370.,foot).z-.5)*1.3;
   high.r*=mix(.65,1.,smoothstep(.14,.62,high.b));
   high.r=sat(high.r+other*high.r*(1.-high.r)*3.6);
-  high.g*=1.+(broad.z-.5)*.35;
+  if(high.r>.002)high.g*=1.+(broad.z-.5)*.35;
   low.b=sat(low.b*(1.+(broad.x-.703)*1.6));
   low.g=base+depth*clamp(1.+(meso.x-.703)*1.9+(broad.z-.5)*.8,.5,1.6);
   // Rising towers. Small ones grow from the larger cumulus of any humid day. Tall ones need
@@ -387,6 +398,14 @@ void main(){
       frag.y=lid+.3*sqrt(thick);frag.z=-(lid-(.12+2.6*thick*thick*(.6+.7*b.y)));
     }
   }
+#ifdef OBSERVED
+  Seen o=look(home,texel);
+  if(o.weight>0.){
+    Column k=columnOf(home,texel,o,base);
+    frag.x=max(frag.x,k.top);
+    if(k.slabTop>frag.y){frag.y=k.slabTop;frag.z=-k.slabBase;}
+  }
+#endif
 }`
 
 // Limits of the cloud in each block of the field, widened by the reach of the billows: top
@@ -397,7 +416,7 @@ uniform sampler2DArray rawMap,weatherMap;
 uniform float layer,axis;
 out vec4 frag;
 // cloud() fades its displacement to zero .26 amplitudes outside the core.
-float reachOf(float size){return .26*max(min(1.25,.42*size),min(.36,.46*size));}
+float reachOf(float size){return .26*max(min(1.25,.42*size),min(.935,1.2*size));}
 void main(){
   ivec2 p=ivec2(gl_FragCoord.xy);
   vec4 best=vec4(-1.,-1.,50.,50.);
@@ -483,7 +502,7 @@ void main(){
 export const veil = lattice + `
 uniform sampler2DArray weatherMap;
 uniform sampler2D cirrusMap;
-uniform float layer,resolution,drift;
+uniform float layer,resolution,drift,picture;
 out vec4 frag;
 vec4 near(vec2 m,float lod,float side){vec4 w=levels[int(layer)];return textureLod(weatherMap,vec3((m-w.xy)/w.z+.5,side),lod);}
 void main(){
@@ -543,6 +562,17 @@ void main(){
   float height=max(deep,min(c.g-u.a,3.5)*(.25+.75*cover)*step(.003,c.r));
   height=mix(height,max(height,u.g+u.b-u.a),middle);
   frag=vec4(ice,1.-(1.-cover)*(1.-middle*.93),height,u.a);
+#ifdef OBSERVED
+  Seen o=look(home,texel);
+  if(o.weight>0.){
+    Column k=columnOf(home,texel,o,u.a);
+    frag.x+=k.ice;
+    frag.y=1.-(1.-frag.y)*(1.-k.cover);
+    // The step up to a tall cloud would draw an outline from afar. Brightness varies gradually.
+    frag.z=max(frag.z,1.6*k.cover);
+    if(picture>0.)frag.y=mix(frag.y,seenAt(o.uv,texel),picture);
+  }
+#endif
 }`
 
 // Shadows above each point. Every pass doubles the distance searched. Clouds that stand on

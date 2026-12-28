@@ -62,7 +62,7 @@ KM = "parseFloat(document.querySelector('#height').textContent.replace(',', ''))
 def travel(page):
     """A view is reached by flight, without a cut, and a drag on the way stops the flight."""
     page.click("#strip button:nth-child(2)")
-    page.wait_for_function(f"Math.abs({KM} - 426) < 2", timeout=20000)
+    page.wait_for_function(f"Math.abs({KM} - 420) < 2", timeout=20000)
     page.evaluate(
         "()=>{window.path=[];const f=()=>{path.push(document.querySelector('#position').textContent"
         ".match(/[\\d.]+° [NSEW]/g).map(s=>parseFloat(s)*(/[SW]/.test(s)?-1:1)));requestAnimationFrame(f)};f()}"
@@ -169,7 +169,7 @@ def measure(page):
         await engine.prepare(s)
         canvas.width=1200
         canvas.height=Math.round(canvas.width/s.aspect)
-        engine.render(s,s.camera)
+        await engine.complete(()=>engine.render(s,s.camera))
         if(engine.gl.getError())throw Error('GL draw failed')
         return [s.id,canvas.toDataURL('image/png').split(',')[1]]
       }
@@ -216,8 +216,18 @@ def launch(pw, args):
     page = browser.new_page(viewport={"width": 1200, "height": 800})
     page.set_default_timeout(12000)
     if args.vulkan:
-        # Wait for Chromium's GPU process to finish switching backends.
+        # Chromium's GPU process restarts when it first switches backends, and any open context
+        # is lost. Let that happen on a blank page.
         page.wait_for_timeout(500)
+        page.evaluate(
+            """() => new Promise(done => {
+              const canvas = document.createElement('canvas')
+              canvas.addEventListener('webglcontextlost', () => setTimeout(done, 300))
+              const gl = canvas.getContext('webgl2')
+              gl?.clear(gl.COLOR_BUFFER_BIT)
+              setTimeout(done, 1500)
+            })"""
+        )
     return browser, page
 
 

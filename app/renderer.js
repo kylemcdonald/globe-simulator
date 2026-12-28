@@ -2,6 +2,7 @@ import { unit, clamp, rad, pose, frame, toLocal, localView, R, descent } from '.
 import { flight } from './flight.js'
 import * as passes from './passes.js'
 import { coverage, mosaic, footprint } from './tiles.js'
+import { createSky, unpack } from './sky.js'
 
 // Width in km of the nested maps around the area in view. Each has a quarter of
 // the detail of the one before. The last one spans a hemisphere.
@@ -24,6 +25,8 @@ const imageMaps = ['transMap', 'bounceMap', 'waveMap', 'windMap', 'oldWind', 'la
 // The first sixteen are used by the image pass, the rest only by preparation.
 const slots = ['fieldMap', 'shadeMap', 'peakMap', 'noiseMap', 'veilMap', ...imageMaps]
 slots.push('blank', 'weatherMap', 'rawMap', 'previous', 'coverMap', 'lowMap', 'deepMap', 'cirrusMap', 'clearMap')
+// What a satellite saw. See sky.js and observed.glsl.
+slots.push('skyDisk', 'skyWide', 'skyNear', 'structure', 'grainMap')
 
 async function get(path) {
   const res = await fetch(path)
@@ -147,7 +150,9 @@ export async function createRenderer(canvas, progress = () => {}) {
     })).then((entries) => { record.fields = Object.fromEntries(entries) })
     return record.pending
   }
-  function useWeather(hour, opts) {
+  function useWeather(hour, opts, id) {
+    sky.select(hour, id)
+    Object.assign(maps, sky.maps)
     // Keep the previous weather until all fields are ready. Waves respond
     // over the same interval as the cloud maps, even when the anchor moves.
     const now = opts.now ?? performance.now()
@@ -172,8 +177,24 @@ export async function createRenderer(canvas, progress = () => {}) {
     }
   }
   ready.push(analysis(initial).then(() => progress('weather')))
+  asset(
+    'structure',
+    upload('sky/detail.png', false, true, 'structure').then(
+      (tex) => {
+        gl.activeTexture(gl.TEXTURE0 + slots.indexOf('structure'))
+        gl.bindTexture(gl.TEXTURE_2D, tex)
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT)
+        return tex
+      },
+      // Without the satellite data the forecast draws every cloud.
+      () => {},
+    ),
+  )
 
-  const [common, frag] = await Promise.all(['earth.glsl', 'earth.frag'].map((f) => get(f).then((r) => r.text())))
+  const [common, frag, observed, detail] = await Promise.all(
+    ['earth.glsl', 'earth.frag', 'observed.glsl', 'cloud-lab/detail.glsl'].map((f) => get(f).then((r) => r.text())),
+  )
+  const seen = '#define OBSERVED\n' + observed.replace('#include <detail>', () => detail)
   const head = '#version 300 es\n' + common + '\n'
   const lit = /* A visible Sun drives lens scatter. Evaluate it once per frame. */ `
 uniform vec3 eye;uniform float height,shift;
@@ -228,6 +249,11 @@ void main(){
     clear: start(passes.clear),
     slope: start(passes.slope),
     veil: start(passes.veil),
+    // The same passes where a satellite scan tells which clouds there are.
+    weatherSeen: start(seen + passes.weather),
+    fieldSeen: start(seen + passes.field),
+    veilSeen: start(seen + passes.veil),
+    unpack: start(unpack),
     shade: start(passes.shade),
     waves: start(passes.waves),
     image: start(frag, lit),
@@ -275,6 +301,20 @@ void main(){
   const scratch = maps.previous
   texture('waveMap', array, gl.RGBA16F, 512, { layers: 3, mip: true, wrap: true })
   texture('blank', gl.TEXTURE_2D, gl.RGBA8, 1)
+
+  // White noise for the detail of observed clouds, and the texture learned from Sentinel-2.
+  {
+    const bytes = new Uint8Array(64 ** 3)
+    let seed = 56894327
+    for (let i = 0; i < bytes.length; i++) {
+      seed ^= seed << 13
+      seed ^= seed >>> 17
+      seed ^= seed << 5
+      bytes[i] = seed >>> 24
+    }
+    texture('grainMap', gl.TEXTURE_3D, gl.R8, 64, { layers: 64, wrap: true })
+    gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, 64, 64, 64, gl.RED, gl.UNSIGNED_BYTE, bytes)
+  }
 
   const fbo = gl.createFramebuffer()
   const empty = gl.createVertexArray()
@@ -332,6 +372,18 @@ void main(){
     gl.bindTexture(map.target, map.tex)
   }
 
+  const sky = createSky(gl, {
+    small: lowMemory,
+    unit: () => gl.activeTexture(gl.TEXTURE0 + slots.indexOf('blank')),
+    use,
+    target,
+    triangle: () => {
+      gl.bindVertexArray(empty)
+      gl.disable(gl.BLEND)
+      triangle()
+    },
+  })
+
   bind()
   gl.bindVertexArray(empty)
   gl.disable(gl.BLEND)
@@ -361,7 +413,11 @@ void main(){
   function grow(level) {
     const slot = layers[level]
     const pass = (name, size, outputs, more = {}) => {
-      const l = use(name)
+      const l = use(sky.current && name + 'Seen' in programs ? name + 'Seen' : name)
+      sky.uniforms(l, state.finer)
+      if (l.amount) gl.uniform1f(l.amount, state.amount)
+      if (l.relief) gl.uniform1f(l.relief, state.relief)
+      if (l.picture) gl.uniform1f(l.picture, state.picture)
       gl.uniform1f(l.layer, level)
       if (l.resolution) gl.uniform1f(l.resolution, size)
       if (l.drift) gl.uniform1f(l.drift, state.drift)
@@ -369,7 +425,7 @@ void main(){
       target(size, outputs)
       return l
     }
-    pass('weather', WEATHER, [[maps.weatherMap, 0], [maps.weatherMap, 1]], { amount: state.amount, relief: state.relief })
+    pass('weather', WEATHER, [[maps.weatherMap, 0], [maps.weatherMap, 1]])
     triangle()
     attach('weatherMap')
     gl.generateMipmap(array)
@@ -468,6 +524,18 @@ void main(){
       }
     return out.sort((a, b) => a[2] - b[2])
   }
+  // Directions from the center of the Earth to a grid of points in one of the nested maps.
+  function within([x, z, size]) {
+    const out = [], m = state.world, last = size > 5000 ? 0 : 12
+    for (let j = 0; j <= last; j++)
+      for (let i = 0; i <= last; i++) {
+        const u = x + (i / last - 0.5) * size, v = z + (j / last - 0.5) * size
+        const k = (u * u + v * v) / (4 * R * R), n = [u / R / (1 + k), (1 - k) / (1 + k), v / R / (1 + k)]
+        out.push([0, 1, 2].map((r) => m[r] * n[0] + m[3 + r] * n[1] + m[6 + r] * n[2]))
+      }
+    return out
+  }
+  const lacking = SIZES.map(() => [])
   let shaded = '',
     lastHaze,
     weather = ''
@@ -480,8 +548,11 @@ void main(){
       amount: opts.clouds ?? 1,
       relief: opts.depth ?? 1,
       drift: opts.wind ?? 0,
+      finer: opts.finer ?? 1,
+      picture: opts.picture ? 1 : 0,
     })
-    const key = [view.world, state.amount, state.relief, state.drift].join()
+    sky.picture = state.picture > 0
+    const key = [view.world, state.amount, state.relief, state.drift, state.finer, state.picture].join()
     const fresh = key !== weather
     if (fresh) {
       state.world = view.world
@@ -526,7 +597,10 @@ void main(){
       const half = size * 0.485
       const inside = box[0] > w[0] - half && box[2] < w[0] + half && box[1] > w[1] - half && box[3] < w[1] + half
       // A change of weather uses the same map dissolve as a change of scale.
-      if (inside && hours[level] === active) return
+      const source = active + (sky.current?.key ?? '')
+      // Tiles of the satellite scan arrive later than the overview that stands in for them.
+      const arrived = lacking[level].length && !sky.missing(lacking[level])
+      if (inside && hours[level] === source && !arrived) return
       if (live) {
         if (moved.length || !spare.length || fades[level] < 1) {
           waiting = true
@@ -546,7 +620,8 @@ void main(){
       const snap = (size / FIELD) * 32
       w[0] = Math.round((box[0] + box[2]) / 2 / snap) * snap
       w[1] = Math.round((box[1] + box[3]) / 2 / snap) * snap
-      hours[level] = active
+      hours[level] = source
+      lacking[level] = sky.request(within(w), w[3])
       grow(level)
       moved.push(level)
     })
@@ -592,6 +667,7 @@ void main(){
   function prepare(s, region = s.region) {
     return Promise.all([
       analysis(hourOf(s.utc ?? descent.utc)),
+      sky.ready(hourOf(s.utc ?? descent.utc), s.id),
       region && cached('assets/' + region + '.webp?v=2'),
     ])
   }
@@ -667,7 +743,10 @@ void main(){
     // Waves are too small to see from orbit. Their statistics still set the glint.
     waves(view.height < 60 ? (view.time ?? 0) : 0)
     const fading = fades.some((k) => k < 1)
-    const distant = view.height >= RANGE + TOP
+    // Clouds from a scan keep their shape up to where a pixel no longer resolves single ones.
+    // Beyond the range, and sooner without a scan, whole columns are integrated.
+    const range = sky.current ? Math.max(RANGE, 0.5 / view.pixel) : RANGE
+    const distant = view.height >= range + TOP
     const l = use(distant ? (fading ? 'changing' : 'distant') : (fading ? 'fading' : 'image'))
     gl.uniform3fv(l.eye, view.eye)
     gl.uniformMatrix3fv(l.axes, false, view.axes)
@@ -675,7 +754,7 @@ void main(){
     for (const name of ['rect', 'localRect', 'oldRect']) gl.uniform4fv(l[name], view[name] || [0, 0, 0, 0])
     const values = {
       texel: view.pixel,
-      range: RANGE,
+      range,
       height: view.height,
       seaTime: view.time ?? 0,
       shift: view.shift,
@@ -693,6 +772,8 @@ void main(){
     gl.viewport(0, 0, w, h)
     gl.uniform2f(l.resolution, w, h)
     gl.uniform1f(l.exposure, stops + (opts.exposure ?? 0))
+    gl.uniform1i(l.survey, opts.survey ? 1 : 0)
+    gl.uniform1i(l.picture, state.picture)
     triangle()
     gl.bindVertexArray(null)
     return changing || adapting || state.windMix < 1
@@ -895,7 +976,7 @@ void main(){
     return anchor.world
   }
   function render(s, cam, opts = {}, region = regionAt(s, cam)) {
-    useWeather(hourOf(s.utc ?? descent.utc), opts)
+    useWeather(hourOf(s.utc ?? descent.utc), opts, s.id)
     const { width: w, height: h } = canvas
     const wrap = (tex) => tex && { tex, target: gl.TEXTURE_2D }
     maps.tile = wrap(textures.get('assets/' + region + '.webp?v=2')?.tex)
@@ -954,5 +1035,13 @@ void main(){
   const debug = gl.getExtension('WEBGL_debug_renderer_info')
   const software =
     debug && /swiftshader|llvmpipe|software/i.test(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL))
-  return { gl, flightSun, get stops() { return stops }, render, fly, flightCamera, probe, across, prepare, regionAt, stream, forget, software }
+  // Repeat a drawing until all parts of the satellite scan that it needs have arrived.
+  async function complete(draw) {
+    for (let i = 0; i < 8; i++) {
+      draw()
+      if (!sky.busy()) return
+      await sky.settled()
+    }
+  }
+  return { gl, complete, flightSun, get stops() { return stops }, render, fly, flightCamera, probe, across, prepare, regionAt, stream, forget, software, sky }
 }

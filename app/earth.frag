@@ -6,6 +6,8 @@ uniform float height, exposure, seaTime, shift, glint, shadows, bank, detail, tr
 uniform float range;
 uniform float texel; // Angular size of an image pixel.
 uniform bool meter; // Returns light instead of a picture, to set the exposure.
+uniform bool survey; // Returns the square root of reflectance without air, to compare with Sentinel-2.
+uniform bool picture; // Shows the scan of the weather satellite itself, laid on the globe.
 uniform vec3 probe; // Asks for the distance along one ray instead of an image.
 uniform vec4 rect, localRect, oldRect;
 uniform sampler2DArray veilMap;
@@ -18,6 +20,12 @@ flat in float solarFlux;
 out vec4 frag;
 
 const float TOP=14.2;
+// Match the light of coarse views to that of fine ones: thick ice, and clouds within a pixel.
+const float COARSE=2.8,CROWD=1.4;
+const float STREAMS=.526; // The rest is light that enters from the sides.
+const float REFLECT=1.06; // Reflectance of a very deep cloud, before its slope and shadows.
+const float FURROW=.123; // Depth of the furrows between billows, as a share of the cloud.
+const float FACING=.538; // How much the shading follows the shape of the billows.
 const vec3 SUNLIGHT=vec3(20.,19.4,18.6);
 float pixel, jitter, aloft;
 float base=.75; // Cloud base near the current sample. It varies slowly across the globe.
@@ -99,24 +107,24 @@ float cloud(vec2 m,float h,float foot,int octaves,out float size,out float creas
   // Rolling air bends the columns so that heads overhang their stems.
   if(foot<3.){
     vec4 a=textureLod(noiseMap,q/5.3+.19,log2(max(1.,foot*24.)));
-    m+=s*(a.zw-.5)*2.4*min(1.,(h-base)*.35)*(1.-smoothstep(1.5,3.,foot));
+    m+=s*(a.zw-.5)*.72*min(1.,(h-base)*.35)*(1.-smoothstep(1.5,3.,foot));
     if(foot<.12){
       a=textureLod(noiseMap,q/1.45+.61,log2(max(1.,foot*88.)));
-      m+=s*(a.zw-.5)*1.2*min(1.,max(0.,h-base)*2.5)*(1.-smoothstep(.05,.12,foot));
+      m+=s*(a.zw-.5)*.196*min(1.,max(0.,h-base)*2.5)*(1.-smoothstep(.05,.12,foot));
     }
   }
   vec4 f=sampleLevels(fieldMap,m,foot);f.xz+=MIDDLE;f.w-=MIDDLE;
   float a=min((f.x-h)*max(f.y,.34),(h-base)*1.2);
   float b=min(f.z-h,h+f.w);
   size=a>b?f.x-base:f.z+f.w;
-  float d=max(a,b);
+  float d=max(a,b),whole=d;
   vacant=0.;
   if(size<=.001){vacant=max(0.,-f.y)/s;return -1.;}
   // Anvils are smooth ice. Only water cloud boils.
   slab=b>=a;
-  float boil=slab?mix(.9,.22,smoothstep(.5,1.6,size)):1.;
+  float boil=slab?mix(.9,.1,smoothstep(.5,1.6,size)):1.;
   // A small cloud is made of small billows.
-  float amp=boil*min(1.25,.42*size*smoothstep(.2,2.4,size)),mid=boil*min(.36,.46*size),low=boil*min(.13,.26*size);
+  float amp=boil*min(1.25,.42*size*smoothstep(.2,2.4,size)),mid=boil*min(.935,1.2*size),low=boil*min(.347,.694*size);
   float reach=max(amp,mid);
   if(d<-reach*.5)return d;
   // Billows taper off away from the dome, so none break loose from it.
@@ -137,16 +145,18 @@ float cloud(vec2 m,float h,float foot,int octaves,out float size,out float creas
         d+=.5*low*(textureLod(noiseMap,q/.21+.13,log2(max(1.,foot*610.))).x-.68)*1.8*(1.-smoothstep(.03,.07,foot));
     }
   }
-  return d;
+  // Furrows end within the cloud. Only the map opens gaps through it.
+  return max(d,whole-FURROW*size);
 }
 float cloud(vec2 m,float h,float foot,int octaves,out float size){float c;return cloud(m,h,foot,octaves,size,c);}
-// Extinction per km. Droplets thin out over some tens of meters, so edges stay soft.
+// Extinction per km. Deep clouds hold more water. Small and flat ones let some light through.
+float density(float size){return 20.8*mix(.23,1.,smoothstep(.05,1.5,size));}
+// Droplets thin out over some tens of meters, so edges stay soft.
 float opacity(float d,float size,float foot){
-  float w=max(.07+.05*min(size,3.),foot*.55);
+  float w=max(.841*(.07+.05*min(size,3.)),foot*.55);
   // Shreds thinner than a step of the ray would only add noise. Let them evaporate.
   d-=.03*(1.-smoothstep(.02,.12,foot));
-  // Deep clouds hold more water. Small and flat ones let some light through.
-  return 26.*mix(.09,1.,smoothstep(.05,1.5,size))*sq(sat(d/w));
+  return density(size)*sq(sat(d/w));
 }
 
 // ---------------------------------------------------------------- light
@@ -158,7 +168,7 @@ vec3 skylight(float h,float mu){
 
 // Sunlight that wanders through the droplets leaks around billows and below the shadow
 // line, so a cloud never shows the hard shading of a solid.
-vec3 cloudLight(vec3 p,vec2 m,float h,float size,float crease,float foot,float cosine){
+vec3 cloudLight(vec3 p,vec2 m,float h,float d,float size,float crease,float foot,float cosine){
   float mu=dot(zenith(p),sun);
   // Once billows are smaller than a pixel, the slope of the cloud top carries the shape.
   float coarse=smoothstep(.10,.45,foot);
@@ -176,46 +186,54 @@ vec3 cloudLight(vec3 p,vec2 m,float h,float size,float crease,float foot,float c
     far.y=mix(1.,exp(-max(0.,s.x-a)/1.3)*exp(-s.y/9.)*mix(.4,1.,free),shadows);
   }
   if(coarse<1.){
-    float occ=0.,s=max(.05,foot*.7);
+    float occ=0.,s=max(.08,foot*.7),tilt=0.,last=0.,near=d;
     for(int i=0;i<3;i++){
       vec3 q=p+sun*s;float k;float f=max(foot,s*.45);
       float e=cloud(ground(q),altitude(q),f,i<1||(i<2&&foot<.1)?2:1,k);
-      occ+=opacity(e,k,max(foot,s*.7))*s*1.05;
+      occ+=opacity(e,k,max(foot,s*.7))*s*.787;
+      // The distance to the surface falls toward the Sun as fast as that surface faces it.
+      tilt+=(i<1?.15:i<2?.35:.50)*clamp((near-e)/(s-last),-.6,1.);near=e;last=s;
       s*=3.1;
     }
     float a=1.,b=1.,g=1.;
     for(int i=0;i<4;i++){
       lit+=a*exp(-occ*b)*(.72*hg(cosine,.66*g)+.28*hg(cosine,-.25*g));
-      a*=.55;b*=.30;g*=.5;
+      a*=.708;b*=.322;g*=.5;
     }
-    lit=lit*far.x+.050*far.y/(1.+.07*occ);
+    // A thick cloud reflects by the angle of its surface. In a thin one the light has no side.
+    lit*=mix(1.,.45+.95*max(0.,tilt),FACING*smoothstep(.1,.9,size));
+    lit=lit*far.x+.0531*far.y/(1.+.07*occ);
   }
   if(coarse>0.){
     float e=max(foot*1.3,levels[0].w);
-    #define TOPS(q) (floating?max(sampleLevels(fieldMap,q,foot).z,own-2.):sampleLevels(fieldMap,q,foot).x)
+    #define TOPS(q) (floating?max(sampleLevels(fieldMap,q,foot).z,own-.4):sampleLevels(fieldMap,q,foot).x)
     float own=floating?sampleLevels(fieldMap,m,foot).z:size+base-MIDDLE;
     float a=TOPS(m+vec2(e,0.)),b=TOPS(m-vec2(e,0.)),c=TOPS(m+vec2(0.,e)),d=TOPS(m-vec2(0.,e));
     float x=a-b,z=c-d,sum=a+b+c+d;
     vec3 n=normalize(zenith(p)-(vec3(1.,0.,0.)*clamp(x,-3.,3.)+vec3(0.,0.,1.)*clamp(z,-3.,3.))/(2.*e/stretch(m)));
     float face=max(0.,dot(n,sun)+.10)/1.10;
-    lit=mix(lit,vec3(.020+.225*face+.10*hg(cosine,.55)+.30*hg(cosine,.72)*exp(-size*1.4))*far.x+.02*far.y,coarse);
+    lit=mix(lit,vec3((floating?COARSE*smoothstep(0.,.8,size):1.)*(.020+.225*face)+.10*hg(cosine,.55)+(floating?.08:.30)*hg(cosine,.72)*exp(-size*1.4))*far.x+.02*far.y,coarse);
     // Hollows between clouds see less of the sky and of their bright neighbors.
     hollow=clamp(1.+(4.*own-sum)*.22/e,.55,1.15);lit*=mix(1.,hollow,coarse);
   }
-  lit*=.55+.55*(1.-exp(-size*.95));
+  // Droplets scatter forward, so a cloud must be deep to send the light back (two streams).
+  // Toward the Sun the same light arrives through the cloud.
+  float deep=density(size)*size,back=REFLECT*deep/(deep+13.3)/(1.-exp(-deep));
+  float side=.55+.55*(1.-exp(-size*.95));
+  lit*=mix(mix(side,back,STREAMS),side,smoothstep(-.35,.45,cosine));
   // The sky lights every side. Furrows and the shaded base receive only a little less.
   float open=mix(hollow,clamp(.92+.55*crease,.62,1.18),1.-coarse);
-  vec3 sky=skylight(h,mu)*(.50+.50*smoothstep(0.,.9,depth_))*open;
+  vec3 dome=skylight(h,mu);dome=mix(dome,vec3(dot(dome,vec3(.3,.5,.2))),.87);vec3 sky=dome*(.50+.50*smoothstep(0.,.9,depth_))*open;
   // Light returned by the sea and the haze below.
   sky+=beam*max(0.,mu+.08)*.035*(1.-depth_);
-  return lit*beam*1.25+sky*.40;
+  return lit*beam*1.39+sky*.261;
 }
 
 // `back` is light from beyond `depth`, seen through the gaps and more of the air.
 struct Clouds{vec3 light;float trans,depth;vec3 back;};
 // Clouds too small for a pixel keep their mean cover.
 float veiled(float a,float size,float foot,float k){
-  float far=smoothstep(.02,.16,foot);
+  float far=smoothstep(.02,.16,foot)*(1.-smoothstep(.45,.9,a)); // A covered pixel stays solid.
   return mix(k,min(k,-log(1.-min(a,.992))/max(.2,size)),far);
 }
 Clouds march(vec3 ro,vec3 rd,float end){
@@ -275,18 +293,18 @@ Clouds march(vec3 ro,vec3 rd,float end){
       l--;
     }
     if(skipped)continue;
-    // Close by, the mean cover does not matter and the base hardly changes from step to step.
-    if(t>again){mean=sampleLevels(veilMap,m,foot);base=mean.w;again=t+(foot>.02?foot:1.);}
+    // Close by, the mean cover and the base hardly change from step to step.
+    if(t>again){mean=sampleLevels(veilMap,m,foot);base=mean.w;again=t+max(foot,.12);}
     // A thin sheet needs steps shorter than its depth.
     fine=min(fine,clamp(mean.z*.45,.06,.35)/max(.04,abs(climb)));
     if(h<base-.02){
       before=t;outside=true;
-      t+=max(fine,climb>.01?min(3.,(base-h)/climb*.9):1.);continue;
+      t+=max(fine,climb>.01?min(3.,(base-h)/climb*.9):.12);continue;
     }
     float size,crease;
     float d=cloud(m,h,foot,4,size,crease);
     // Stride by the distance to the nearest cloud. Rolling air can bring it closer.
-    float ds=d<0.?clamp(-d*.50,fine,24.*fine):fine;
+    float ds=d<0.?clamp(-d*.50,fine,6.*fine):fine;
     if(d<0.&&size<=0.)ds=max(fine*3.,vacant*.7/slope);
     if(d>0.&&outside&&(foot>.02||t-before>fine*4.2)){
       // Land on the surface itself, so neighboring pixels agree on where it is.
@@ -301,7 +319,7 @@ Clouds march(vec3 ro,vec3 rd,float end){
     outside=d<=0.;before=t;
     float k=opacity(d,size,foot);
     // Middle cloud holds less water than cumulus and lets the Sun shimmer through.
-    if(slab)k*=.55;
+    if(slab)k*=.86;
     if(k>.02)k=veiled(mean.y,size,foot,k);
     if(k>.02){
       ds=fine*mix(1.,2.2,1.-c.trans);
@@ -309,7 +327,7 @@ Clouds march(vec3 ro,vec3 rd,float end){
       float w=c.trans*a;
       // Steps that add little share the light of the step before.
       due+=w;
-      if(due>.105){light=cloudLight(p,m,h,size,crease,foot,cosine);due=0.;}
+      if(due>.105){light=cloudLight(p,m,h,d,size,crease,foot,cosine);due=0.;}
       c.light+=w*light;c.depth+=w*t;sum+=w;c.trans*=1.-a;
     }
     t+=ds;
@@ -460,8 +478,10 @@ void crowd(inout Clouds c,vec3 ro,vec3 rd,float end){
   float d=max(4.,foot*1.6);
   float relief=v.z-sampleLevels(veilMap,m+normalize(sun.xz+1.e-5)*d,foot).z;
   float shade=clamp(1.+relief*1.9,.45,1.35);
-  float lit=mix(1.,sunlit(m,max(H+1.,v.w+v.z+.4),foot),.55);
-  vec3 light=solar(H,mu)*(.035+.19*max(0.,mu)+.10*hg(dot(rd,sun),.5))*shade*lit+skylight(H,mu)*.42;
+  vec4 f=sampleLevels(fieldMap,m,foot);
+  float roof=max(v.w+v.z,max(f.x,f.z)+MIDDLE);
+  float lit=mix(1.,sunlit(m,max(H+1.,roof+.4),foot),.55);
+  vec3 light=solar(H,mu)*CROWD*(.035+.19*max(0.,mu)+.10*hg(dot(rd,sun),.5))*shade*lit+skylight(H,mu)*.42;
   over(c,light,a*.96,t,.01);
 }
 
@@ -756,6 +776,11 @@ void main(){
   Clouds c=waterClouds(eye,rd,end);
   frag=vec4(c.trans<.6?c.depth:hit?end:-1.);
 #else
+  if(picture){
+    // The veil holds the brightness that the satellite recorded.
+    float y=hit?sampleLevels(veilMap,ground(eye+rd*end),end*pixel).y:0.;
+    frag=vec4(vec3(y*smoothstep(0.,.05,hit?-dot(rd,zenith(eye+rd*end)):0.)),1.);return;
+  }
   vec3 color=vec3(0.);bool lit=hit||(air.x<=0.&&air.y>0.);
   if(hit)color=surface(eye,rd,end);
   float edge=length(rd-sun);
@@ -764,6 +789,10 @@ void main(){
     Clouds c=waterClouds(eye,rd,end);
     ice(c,eye,rd,end);
     Air a=atmosphere(eye,rd,end,c,hit);
+    if(survey){
+      float mu=max(.05,dot(zenith(eye+rd*end),sun)),h=mix(max(1.,altitude(eye+rd*c.depth)),1.,c.trans);
+      frag=vec4(sqrt(max(vec3(0.),(color*c.trans+c.light+c.back)*PI/(1.05*mu*solar(h,mu)))),1.);return;
+    }
     if(!hit)color*=a.trans;else color*=a.trans*SUNLIGHT;
     color=color*c.trans+(c.light*a.near+c.back*a.trans+a.light)*SUNLIGHT;
   }
