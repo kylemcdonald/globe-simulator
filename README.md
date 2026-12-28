@@ -184,7 +184,7 @@ The browser check exercises controls, flights and the fading interface. It fails
 
 `windows.py` renders nine places from the position of Sentinel-2 and compares them with what it saw. It needs the Sentinel windows from [Cloud globe](scripts/satellite/README.md). `scripts/stills.py` renders any view to a file.
 
-The zoom check flies from 12,000 km to 6 km in two places. It fails if new detail appears at once instead of dissolving, or if the view jumps. `--place` limits it to one of them.
+The zoom check flies from 12,000 km to 6 km over the Atlantic, Indian and Pacific oceans. It fails if new detail appears at once instead of dissolving, or if the view jumps. `--place` limits it to one of them.
 
 The survey verifies that a grabbed point stays under the pointer, solar occlusion at three heights and continuity across 1,350 km over Italy, Cuba and Angola. It renders all thirteen wider views, all cities and 24 locations sampled uniformly over the sphere. Images and camera coordinates go to `data/survey/`. Use `--seed` and `--samples` for another set and `--tiles` to test live terrain requests at the random locations.
 

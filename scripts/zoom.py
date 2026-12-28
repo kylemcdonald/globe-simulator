@@ -34,7 +34,7 @@ window.view=async(lat,lon,tilt,u,now)=>{
 }
 """
 
-# Latitude, longitude and final tilt. GOES-18 covers the Pacific, and the forecast draws the rest.
+# Latitude, longitude and final tilt. GridSat and GFS guide clouds beyond the GOES-18 disk.
 PLACES = {"atlantic": (12, -40, 0), "indian": (-35, 80, 55), "pacific": (-9.4, -151.6, 50)}
 
 
