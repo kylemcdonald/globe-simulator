@@ -278,15 +278,15 @@ vec3 cloudLight(vec3 p,vec2 m,float h,float d,float size,float crease,float foot
   return lit*beam*1.39+sky*.261+night(mu)*open*(.35+.65*depth_)*(.55+.45*side);
 }
 
-// `back` is light from beyond `depth`, seen through the gaps and more of the air.
-struct Clouds{vec3 light;float trans,depth;vec3 back;};
+// Premultiplied light and mean distance to the visible droplets.
+struct Clouds{vec3 light;float trans,depth;};
 // Clouds too small for a pixel keep their mean cover.
 float veiled(float a,float size,float foot,float k){
   float far=smoothstep(.02,.16,foot)*(1.-smoothstep(.45,.9,a)); // A covered pixel stays solid.
   return mix(k,min(k,-log(1.-min(a,.992))/max(.2,size)),far);
 }
 Clouds march(vec3 ro,vec3 rd,float end){
-  Clouds c=Clouds(vec3(0.),1.,0.,vec3(0.));
+  Clouds c=Clouds(vec3(0.),1.,0.);
   vec2 top=shell(ro,rd,TOP);
   if(top.y<0.)return c;
   float t=max(0.,top.x),stop=min(end,top.y),sum=0.;
@@ -396,7 +396,7 @@ float chord(float h,float span,float bottom,float top) {
   return max(0.,min(h+span,top)-max(h-span,bottom))/(2.*span);
 }
 Clouds columns(vec3 ro,vec3 rd,float end){
-  Clouds c=Clouds(vec3(0.),1.,0.,vec3(0.));
+  Clouds c=Clouds(vec3(0.),1.,0.);
   vec2 top=shell(ro,rd,TOP);
   if(top.y<0.)return c;
   float start=max(0.,top.x),stop=min(end,top.y);
@@ -434,16 +434,19 @@ Clouds columns(vec3 ro,vec3 rd,float end){
     float size=lifted?f.z+f.w:f.x-v.w;
     float k=mix(.22,lifted?6.:10.,smoothstep(.0,1.45,size));
     k=veiled(v.y,size,foot,k);
-    float opacity=1.-exp(-k*dt*cover);
+    float tau=k*dt*cover,tr=exp(-tau),opacity=1.-tr;
     float w=c.trans*opacity;
-    // Entry and exit can both lie in one step. Center the sample on
-    // the intercepted chord so a tilted edge has continuous depth.
+    // Mean distance along the chord under exponential extinction, as a
+    // fraction of its length. This keeps the shadow lookup at the same
+    // height when the ray steps split a dense cloud in different places.
+    // Use the thin limit near zero to avoid subtracting two large numbers.
+    float fraction=tau<.1?.5-tau/12.:1./tau-tr/opacity;
     float lo=lifted?-f.w:v.w,hi=lifted?f.z:f.x;
-    float center=.5*(max(h-span,lo)+min(h+span,hi));
+    float center=mix(max(h-span,lo),min(h+span,hi),climb>0.?fraction:1.-fraction);
     float along=(center-h)/span*sign(climb);
     total+=w;c.depth+=(a-.5*dt*(1.-along))*w;thick+=size*w;mid+=lifted?w:0.;
     alt+=v.w*w;crest+=(lifted?f.z:f.x)*w;
-    c.trans*=1.-opacity;
+    c.trans*=tr;
   }
   if(total==0.)return c;
   c.depth/=total;
@@ -486,10 +489,15 @@ Clouds columns(vec3 ro,vec3 rd,float end){
 // Ice and unresolved low cloud are thin relative to a ray's spacing. Each is one shell.
 // Where a cloud top meets the shell within `soft` km, the two orders blend.
 void over(inout Clouds c,vec3 light,float a,float t,float soft){
-  float front=c.trans>=1.?1.:smoothstep(-soft,soft,c.depth-t);
-  c.light=mix(c.light,a*light+(1.-a)*c.light,front);
-  c.back=c.back*(1.-a*front)+(1.-front)*c.trans*a*light;
-  c.depth=c.trans>=1.?t:mix(c.depth,t,a*front);
+  float front=smoothstep(-soft,soft,c.depth-t);
+  // Use the same visibility weights for radiance and atmospheric depth.
+  // Through a fading foreground the ice stays at its own distance, even
+  // as the last trace of the foreground disappears.
+  float keep=1.-a*front,w=a*mix(c.trans,1.,front);
+  float total=(1.-c.trans)*keep+w;
+  if(total<=0.)return;
+  c.light=keep*c.light+w*light;
+  c.depth=mix(c.depth,t,w/total);
   c.trans*=1.-a;
 }
 void ice(inout Clouds c,vec3 ro,vec3 rd,float end){
@@ -858,10 +866,10 @@ vec3 stars(vec3 d){
 Clouds blend(Clouds a,Clouds b,float k){
   float u=(1.-a.trans)*(1.-k),v=(1.-b.trans)*k;
   float z=u+v>0.?(u*a.depth+v*b.depth)/(u+v):0.;
-  return Clouds(mix(a.light,b.light,k),mix(a.trans,b.trans,k),z,vec3(0.));
+  return Clouds(mix(a.light,b.light,k),mix(a.trans,b.trans,k),z);
 }
 Clouds waterClouds(vec3 ro,vec3 rd,float end){
-  Clouds c=Clouds(vec3(0.),1.,0.,vec3(0.));
+  Clouds c=Clouds(vec3(0.),1.,0.);
   vec2 top=shell(ro,rd,TOP);
   if(top.y<0.)return c;
   float distance=max(0.,top.x);
@@ -876,7 +884,7 @@ Clouds waterClouds(vec3 ro,vec3 rd,float end){
 #endif
   }
   if(flat_>0.){
-    Clouds b=Clouds(vec3(0.),1.,0.,vec3(0.));
+    Clouds b=Clouds(vec3(0.),1.,0.);
     crowd(b,ro,rd,end);
     c=blend(c,b,flat_);
   }
@@ -909,10 +917,10 @@ void main(){
     Air a=atmosphere(eye,rd,end,c,hit);
     if(survey){
       float mu=max(.05,dot(zenith(eye+rd*end),sun)),h=mix(max(1.,altitude(eye+rd*c.depth)),1.,c.trans);
-      frag=vec4(sqrt(max(vec3(0.),(color*c.trans+c.light+c.back)*PI/(1.05*mu*solar(h,mu)))),1.);return;
+      frag=vec4(sqrt(max(vec3(0.),(color*c.trans+c.light)*PI/(1.05*mu*solar(h,mu)))),1.);return;
     }
     if(!hit)color*=a.trans;else color*=a.trans*SUNLIGHT;
-    color=color*c.trans+(c.light*a.near+c.back*a.trans+a.light)*SUNLIGHT;
+    color=color*c.trans+(c.light*a.near+a.light)*SUNLIGHT;
   }
   if(meter){frag=vec4(color,(lit?1.:-1.)*(1.+solarFlux));return;}
   // Scatter within the lens. It follows the visible part of the solar disk.

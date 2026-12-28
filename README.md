@@ -185,6 +185,8 @@ Calibration uses contrast-normalized RootSIFT matches, robust homography inlier 
 
 The browser check exercises controls, flights and the fading interface. It fails if more than 2% of a view burns out. It renders each frame at its original aspect ratio. It writes PNGs and `data/checks/comparison.csv` with the absolute difference of mean channel values and the RGB root-mean-square error after area averaging to 32 × 20 pixels. The latter emphasizes large-scale composition. All columns use 8-bit units. The images include features outside the scope of the model such as station hardware and optical effects. Use the comparison slider to inspect spatial mismatches.
 
+The browser check also replays three Pacific views at 2355 × 1359. In the two orbital views it compares frames with and without shadows to catch rings centered on the point below the camera. At cloud level it checks for abrupt color changes where wisps cross high ice. The renders are saved as `north.png`, `dateline.png` and `ice.png` in `data/checks/`.
+
 `windows.py` renders nine places from the position of Sentinel-2 and compares them with what it saw. It needs the Sentinel windows from [Cloud globe](scripts/satellite/README.md).
 
 `python scripts/stills.py view.json` replays a copied or downloaded view and saves the simulation as a PNG in `data/checks/stills/`. The script also accepts a list of views. It renders with bundled terrain and waits for satellite data to load. Live terrain tiles, transitions while data arrives and photo comparison overlays can change what you see in the browser.

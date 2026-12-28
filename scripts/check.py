@@ -179,6 +179,73 @@ def compare(i, path):
     return [i, *np.round(mean, 2), round(rms, 2)]
 
 
+def cloud_bands(page):
+    """Replay three Pacific views at the pixel footprint that exposed the artifacts."""
+    width, height = 2355, 1359
+    sensor = 1.0976930792377129
+
+    def render(name, camera, origin, stops, shadows=1):
+        view = dict(
+            size=[width, height],
+            camera=camera,
+            options=dict(sensor=sensor, mapOrigin=origin, stops=stops, shadows=shadows),
+        )
+        _, data = page.evaluate("view => window.captureFrame(0, view)", view)
+        raw = base64.b64decode(data)
+        if shadows:
+            (OUT / f"{name}.png").write_bytes(raw)
+        image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        assert image.shape == (height, width, 3) and image.std() > 5
+        return image
+
+    # Average the effect of shadows over cones about the downward direction.
+    # Cloud texture mostly cancels out, but rings follow the cone exactly.
+    y, x = np.ogrid[:height, :width]
+    x = (x + 0.5 - width / 2) * sensor / width
+    y = (height / 2 - y - 0.5) * sensor / width
+    for name, camera, origin, stops in [
+        (
+            "north",
+            [30.511614, -151.335822, 1089.025, 12.043966, -11.715222, 5.134964, 35],
+            [33.014583, -155.578011],
+            -2.994475,
+        ),
+        (
+            "dateline",
+            [35.991567, -177.785354, 912.879, 10.923505, -42.681676, -7.270140, 35],
+            [38.005235, -170.445339],
+            -2.510458,
+        ),
+    ]:
+        normal = render(name, camera, origin, stops)
+        unshaded = render(name, camera, origin, stops, shadows=0)
+        shadow = cv2.cvtColor(cv2.subtract(unshaded, normal), cv2.COLOR_BGR2GRAY)
+        assert shadow.mean() > 1, "Shadows missing"
+        tilt, roll = np.radians([camera[3], camera[5]])
+        down = np.cos(tilt) - np.sin(tilt) * (y * np.cos(roll) + x * np.sin(roll))
+        angle = np.arccos(np.clip(down / np.sqrt(1 + x * x + y * y), -1, 1))
+        bins = (np.degrees(angle) * 10).astype(int).ravel()
+        profile = np.bincount(bins, shadow.ravel()) / np.maximum(1, np.bincount(bins))
+        # Remove the broad lighting gradient. The rings spanned 9–29 degrees.
+        trend = cv2.GaussianBlur(profile[:, None], (1, 0), 11).ravel()
+        ripple = (profile - trend)[90:290].std()
+        print(name, f"radial shadow variation {ripple:.2f}")
+        assert ripple < 1.3, (name, ripple)
+
+    # The dark fringe shifts from neutral to brown in a single pixel where
+    # a thin cloud first crosses the ice layer. Measure only the upper sky.
+    image = render(
+        "ice",
+        [-36.316795, -162.074708, 5.432861, 91.989661, -32.373305, 0.049209, 35],
+        [-36.950259, -159.200464],
+        -3.035499,
+    )
+    sky = image[: height * 2 // 5].astype(np.int16)
+    jumps = np.mean(np.abs(np.diff(sky[:, :, 0] - sky[:, :, 2], axis=0)) > 4)
+    print(f"upper sky color jumps {jumps:.2%}")
+    assert jumps < 0.01, jumps
+
+
 def measure(page):
     # Keep the production WebGL context and use the real render code at the sensor aspect.
     page.route(
@@ -190,12 +257,12 @@ def measure(page):
       import {createRenderer} from './renderer.js'
       const canvas=document.querySelector('canvas')
       const engine=await createRenderer(canvas)
-      window.captureFrame=async index=>{
+      window.captureFrame=async (index,{size,camera,options}={})=>{
         const s=scenes[index]
         await engine.prepare(s)
-        canvas.width=1200
-        canvas.height=Math.round(canvas.width/s.aspect)
-        await engine.complete(()=>engine.render(s,s.camera))
+        canvas.width=size?.[0] ?? 1200
+        canvas.height=size?.[1] ?? Math.round(canvas.width/s.aspect)
+        await engine.complete(()=>engine.render(s,camera ?? s.camera,options))
         if(engine.gl.getError())throw Error('GL draw failed')
         return [s.id,canvas.toDataURL('image/png').split(',')[1]]
       }
@@ -220,6 +287,7 @@ def measure(page):
                 writer.writerow(row)
             else:
                 rgb(path)
+    cloud_bands(page)
 
 
 def browser_options(p):
