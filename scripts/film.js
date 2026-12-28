@@ -231,13 +231,13 @@ function letter(list, wipe) {
     c.font = font
     for (let i = 0; i < 2; i++) c.fillText(text, x, y)
   }
-  for (const { title, detail, alpha = 1, large } of list) {
+  for (const { title, detail, alpha = 1 } of list) {
     if (alpha <= 0) continue
     c.globalAlpha = alpha
     c.fontVariantNumeric = 'tabular-nums'
-    write(title, large ? 126 : 132, 1936, (large ? '600 168px' : '600 92px') + ' Film', large ? '-5px' : '-1.8px')
+    if (title) write(title, 132, detail ? 1936 : 2022, '600 92px Film', '-1.8px')
     c.fontFeatureSettings = '"tnum"'
-    write(detail, 134, 2022, '450 58px Film', '0px')
+    if (detail) write(detail, 134, 2022, '450 58px Film', '0px')
   }
   if (wipe) {
     const x = wipe.edge * 2160, alpha = wipe.alpha ?? 1
@@ -300,7 +300,7 @@ const opening = {
   },
   fade: (t) => smooth(t / 0.5),
   captions: (t) => [
-    { title: 'Orbital', detail: 'A procedural Earth in WebGL 2', large: true, alpha: cue(t, 0.5, 3.3, 0.4) },
+    { title: 'A procedural Earth in WebGL 2', alpha: cue(t, 0.5, 3.3, 0.4) },
     { title: 'Clouds from GOES-18', detail: '10 March 2025, 20:20 UTC', alpha: cue(t, 3.4, 99, 0.3) },
   ],
 }
@@ -457,7 +457,7 @@ const descent = {
   draw: (t, f, { warm, ...opts }) => earth.complete(() => earth.fly(keys(FLIGHT, t), { ...opts, time: t })),
   captions: (t) => [
     { title: 'Orbit to sea level', detail: altitude(flight(keys(FLIGHT, t)).height), alpha: cue(t, 0.1, 11, 0.35) },
-    { title: 'Orbital', detail: 'kylemcdonald.github.io/globe-simulator', large: true, alpha: cue(t, 11.3, 99, 0.5) },
+    { detail: 'kylemcdonald.github.io/globe-simulator', alpha: cue(t, 11.3, 99, 0.5) },
   ],
   fade: (t) => 1 - smooth(between(t, 13.7, 14.4)),
 }

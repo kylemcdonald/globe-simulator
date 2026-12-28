@@ -198,7 +198,7 @@ export function frame(lat, lon, heading = 0) {
 const columns = (m) => [m.slice(0, 3), m.slice(3, 6), m.slice(6, 9)]
 export const toLocal = (m, v) => columns(m).map((c) => dot(c, v))
 
-// Express an orbital camera in the frame of an anchor on the ground.
+// Express the camera in the local frame of a ground anchor.
 export function localView(cam, anchor) {
   const { eye, axes } = pose(cam)
   const e = toLocal(anchor, eye)

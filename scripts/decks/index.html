@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>Orbital · Stratocumulus and shoreline</title>
+<title>Earth Simulator · Stratocumulus and shoreline</title>
 <style>
   * { box-sizing:border-box }
   :root { --bg:#101315; --ink:#f0f2f2; --muted:#aab2b7; --line:#34393d; --accent:#a4dfec }
@@ -61,10 +61,10 @@
   @media(max-width:425px) { table { font-size:.75rem } }
 </style>
 <header>
-  <strong>Orbital</strong>
+  <strong>Earth Simulator</strong>
   <nav>
     <a href="#shore" class="coast" hidden>Shoreline</a>
-    <a href="orbital-2160.mp4" class="film" hidden>Watch the film ↗</a>
+    <a href="globe-2160.mp4" class="film" hidden>Watch the film ↗</a>
   </nav>
 </header>
 <main>
@@ -115,7 +115,7 @@
     <video controls playsinline muted loop preload="metadata" aria-label="Side by side shoreline excerpts from the two films"></video>
   </section>
 </main>
-<footer><a href="#top">Back to the clouds ↑</a><a class="film" hidden href="orbital-2160.mp4" download>Download Orbital · 2160 × 2160</a></footer>
+<footer><a href="#top">Back to the clouds ↑</a><a class="film" hidden href="globe-2160.mp4" download>Download film · 2160 × 2160</a></footer>
 <script>
   const get = id => document.getElementById(id)
   const box = document.querySelector('.images')
@@ -180,6 +180,6 @@
     } catch {}
   }
   available('shore.mp4','.coast')
-  available('orbital-2160.mp4','.film')
+  available('globe-2160.mp4','.film')
 </script>
 </html>

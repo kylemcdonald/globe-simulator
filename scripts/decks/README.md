@@ -72,7 +72,7 @@ lighting. Those two views share the same 8,192-path reference. Use
 `--reuse` to rebuild the page with existing 512 px traces and radiance captures.
 The table uses the separate eight-view evaluation data.
 
-The page also shows a film link when `orbital-2160.mp4` is present and a
+The page also shows a film link when `globe-2160.mp4` is present and a
 shoreline comparison when `shore.mp4` is present. To make the latter from the
 two sets of 10-bit masters, set `BEFORE` and `AFTER` to the corresponding
 `shots-2160-8` directories. Both excerpts cover 9.7–13.7 seconds of Descent.

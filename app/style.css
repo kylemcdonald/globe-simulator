@@ -165,7 +165,6 @@ footer button,
   pointer-events: auto;
 }
 header,
-.brand,
 .tools,
 .row,
 .transport,
@@ -183,18 +182,10 @@ header {
   text-shadow: 0 1px 8px #0008;
 }
 .brand {
-  gap: 10px;
-  font-size: 26px;
-  letter-spacing: -1.25px;
-  font-weight: 590;
-}
-.brand img {
   margin-left: -2px;
 }
 .expedition {
-  margin-left: 21px;
-  padding: 3px 0 3px 21px;
-  border-left: 1px solid #ffffff4d;
+  margin-left: 13px;
   color: #c2c9d2;
   font-size: 12px;
   font-weight: 480;
@@ -627,10 +618,6 @@ body.comparing #camera,
     --top: 18px;
   }
   .brand {
-    gap: 7px;
-    font-size: 23px;
-  }
-  .brand img {
     width: 36px;
     height: 36px;
   }
@@ -776,21 +763,15 @@ body.comparing #camera,
   .tools {
     gap: 4px;
   }
-  .brand {
-    font-size: 20px;
-  }
 }
 @media (max-height: 585px) and (orientation: landscape) {
   :root {
     --pad: 18px;
     --top: 10px;
   }
-  .brand img {
+  .brand {
     width: 34px;
     height: 34px;
-  }
-  .brand {
-    font-size: 21px;
   }
   .transport button,
   #play,
@@ -897,6 +878,11 @@ body.comparing #camera,
 }
 #copy-status:empty {
   display: none;
+}
+@media (max-width: 540px) {
+  #copy-status {
+    top: calc(max(var(--top), env(safe-area-inset-top)) + 48px);
+  }
 }
 #view-json textarea {
   width: 100%;

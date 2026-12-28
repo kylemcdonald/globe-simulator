@@ -1,4 +1,4 @@
-"""Train the fast-clouds 12->8->8->2 network on a set of Orbital cloud decks.
+"""Train the fast-clouds 12->8->8->2 network on a set of simulated cloud decks.
 
 Adapted from Kyle McDonald's fast-clouds offline/train.py (MIT, see LICENSE).
 The two targets here are total scattered sunlight and diffuse sky/ocean light

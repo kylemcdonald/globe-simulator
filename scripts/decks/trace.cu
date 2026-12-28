@@ -1,4 +1,4 @@
-// Multiple scattering reference for Orbital. Adapted from Kyle McDonald's
+// Multiple scattering reference for the globe. Adapted from Kyle McDonald's
 // fast-clouds offline/cloud.cu (MIT, see LICENSE). Distances in km.
 #include <cuda_runtime.h>
 #include <cmath>

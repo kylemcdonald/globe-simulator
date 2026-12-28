@@ -100,7 +100,6 @@ svg {
 header,
 nav,
 .title,
-.title span,
 #layers,
 .top,
 .bottom,
@@ -134,14 +133,6 @@ nav a {
   font-weight: 600;
   gap: 10px;
   text-shadow: 0 2px 6px #0008;
-}
-.title span {
-  margin-left: 5px;
-  padding-left: 15px;
-  border-left: 1px solid #c9d8ec60;
-  font-size: 15px;
-  letter-spacing: -0.025em;
-  font-weight: 460;
 }
 nav {
   gap: 9px;
@@ -453,9 +444,6 @@ form input {
   border-radius: 8px;
 }
 @media (max-width: 940px) {
-  .title span {
-    display: none;
-  }
   .readout {
     padding: 10px 12px;
   }
@@ -539,7 +527,6 @@ form input {
   #range,
   #scale,
   .detailActions,
-  .title span,
   nav a {
     display: none;
   }

@@ -66,6 +66,7 @@ def interactions(page):
     page.locator("#clouds").dispatch_event("input")
     view = copy_view(page, button=True)
     assert view["id"] == 617674 and view["options"]["clouds"] == 0
+    assert view["name"].startswith("globe-")
     assert view["size"] == initial and view["camera"]["altitudeKm"] == 420.4
     page.click("#restore")
     assert page.locator("#clouds").input_value() == "1"

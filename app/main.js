@@ -503,7 +503,7 @@ $('restore').onclick = () => {
   opts = {}
   reset()
 }
-const fileName = (s) => 'orbital-' + (s.city || s.thumb || s.id || 'earth')
+const fileName = (s) => 'globe-' + (s.city || s.thumb || s.id || 'earth')
 function download(blob, name) {
   const a = document.createElement('a')
   a.href = URL.createObjectURL(blob)

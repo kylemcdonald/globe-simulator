@@ -1,4 +1,4 @@
-# Orbital rendering results
+# Earth simulation results
 
 ## 1,000 views around Earth
 

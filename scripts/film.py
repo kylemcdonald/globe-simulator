@@ -217,7 +217,7 @@ def main():
         for job in as_completed(jobs):
             print(job.result(), flush=True)
     frames = sum(s["frames"] for s in shots)
-    out = args.out / f"orbital-{args.size}.mp4"
+    out = args.out / f"globe-{args.size}.mp4"
     join([p.with_suffix(".mp4") for p in paths], out)
     print(f"{frames} frames, {frames / 60:.2f} s: {out}")
     if os.environ.get("AGENT_FILES_URL"):

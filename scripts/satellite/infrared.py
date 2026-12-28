@@ -1,4 +1,4 @@
-"""Make a global infrared control for every hour used by Orbital.
+"""Make a global infrared control for every hour used by the simulator.
 
 GridSat-B1, NOAA Climate Data Record, doi:10.7289/V59P2ZKR.
 The control is a proxy for cloud amount and depth, not visible reflectance.
