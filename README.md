@@ -184,6 +184,8 @@ The zoom check flies from 12,000 km to 6 km in two places. It fails if new detai
 
 The survey verifies that a grabbed point stays under the pointer, solar occlusion at three heights and continuity across 1,350 km over Italy, Cuba and Angola. It renders all thirteen wider views, all cities and 24 locations sampled uniformly over the sphere. Images and camera coordinates go to `data/survey/`. Use `--seed` and `--samples` for another set and `--tiles` to test live terrain requests at the random locations.
 
+`python scripts/film.py` renders the demo film at 2160 × 2160 and 60 frames per second to `data/film/`. Each frame averages eight exposures. Use `--size 720 --samples 1` for a quick draft and `--only` for single shots.
+
 To regenerate the maps, run `scripts/terrain.py`, `scripts/cirrus.py` and `scripts/controls.py`. The last one reads the times in `app/scenes.js` and downloads missing weather fields. Use `--hour 2025031020` to rebuild a single UTC hour. `scripts/photos.py` makes the display copies of the photographs. The raw source files remain in `data/cache/`. Use `python scripts/cities.py "$SIMULATOR_URL"` to regenerate city maps from the same tile path as the viewer. Add `--only rome tokyo` to rebuild individual cities. The world thumbnail is a crop of the overview render.
 
 ## Cloud comparison data

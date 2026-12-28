@@ -1,0 +1,527 @@
+// The demo film. scripts/film.py opens this page, asks for one frame at a time and encodes
+// what comes back. Time is virtual, so a frame may take as long as it needs.
+const clock = { ms: 1e6 }
+Object.defineProperty(performance, 'now', { value: () => clock.ms })
+
+const { scenes, clamp, rad, unit, R } = await import('./scenes.js')
+const { flight } = await import('./flight.js')
+const { places } = await import('./places.js')
+const { createRenderer } = await import('./renderer.js')
+
+const FPS = 60
+const SHUTTER = 0.5 // Share of each frame that the shutter stays open.
+const query = new URLSearchParams(location.search)
+const size = Number(query.get('size') || 1080)
+const samples = Number(query.get('samples') || 1)
+
+// ---------------------------------------------------------------- helpers
+const mix = (a, b, k) => a + (b - a) * k
+const smooth = (x) => ((x = clamp(x, 0, 1)), x * x * (3 - 2 * x))
+const smoother = (x) => ((x = clamp(x, 0, 1)), x * x * x * (x * (6 * x - 15) + 10))
+const between = (t, a, b) => clamp((t - a) / (b - a), 0, 1)
+// Interpolate [time, value] pairs with monotone tangents, so nothing overshoots.
+function keys(list, t) {
+  let i = 0
+  while (i < list.length - 2 && t > list[i + 1][0]) i++
+  const slope = (k) => (k < 0 || k > list.length - 2 ? undefined : (list[k + 1][1] - list[k][1]) / (list[k + 1][0] - list[k][0]))
+  const tangent = (k) => {
+    const a = slope(k - 1), b = slope(k)
+    if (a === undefined || b === undefined) return a ?? b
+    return a * b <= 0 ? 0 : (2 * a * b) / (a + b)
+  }
+  const [t0, a] = list[i], [t1, b] = list[i + 1], h = t1 - t0
+  const u = clamp((t - t0) / h, 0, 1), v = 1 - u
+  return a * (1 + 2 * u) * v * v + b * u * u * (3 - 2 * u) + h * (tangent(i) * u * v * v - tangent(i + 1) * u * u * v)
+}
+// Follow a great circle from a place, in degrees.
+function along(lat, lon, bearing, degrees) {
+  const a = lat * rad, b = bearing * rad, d = degrees * rad
+  const y = Math.asin(Math.sin(a) * Math.cos(d) + Math.cos(a) * Math.sin(d) * Math.cos(b))
+  const x = Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(a), Math.cos(d) - Math.sin(a) * Math.sin(y))
+  return [y / rad, lon + x / rad]
+}
+// The point below a Sun that stands at this bearing and elevation over a place.
+const sunOver = (lat, lon, bearing, elevation) => along(lat, lon, bearing, 90 - elevation)
+function elevation(sun, lat, lon) {
+  const a = unit(...sun), b = unit(lat, lon)
+  return Math.asin(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / rad
+}
+// A camera whose axis meets the ground at a place.
+function look(lat, lon, height, tilt, bearing, lens) {
+  const reach = Math.asin(((R + height) / R) * Math.sin(tilt * rad)) / rad - tilt
+  return [...along(lat, lon, bearing + 180, reach), height, tilt, bearing, 0, lens]
+}
+const altitude = (km) =>
+  km < 0.1 ? Math.round(km * 1000) + ' m' : km < 1 ? Math.round(km * 100) * 10 + ' m' : km < 20 ? km.toFixed(1) + ' km' : Math.round(km).toLocaleString('en-US') + ' km'
+
+// ---------------------------------------------------------------- film
+// Averages several exposures of a canvas in linear light. Each has its own moment and
+// subpixel offset, which gives motion blur and smooth edges.
+function camera(canvas) {
+  const gl = canvas.getContext('webgl2')
+  const unit0 = gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS) - 3
+  const build = (fs) => {
+    const p = gl.createProgram()
+    const vs = `#version 300 es
+void main(){gl_Position=vec4(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.,0.,1.);}`
+    for (const [type, text] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, '#version 300 es\nprecision highp float;precision highp sampler2D;out vec4 frag;\n' + fs]]) {
+      const s = gl.createShader(type)
+      gl.shaderSource(s, text)
+      gl.compileShader(s)
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s))
+      gl.attachShader(p, s)
+    }
+    gl.linkProgram(p)
+    // Asking for a location stalls until the GPU process replies, so ask once.
+    const found = new Map()
+    return { p, loc: (n) => found.get(n) ?? (found.set(n, gl.getUniformLocation(p, n)), found.get(n)) }
+  }
+  const adding = build(`uniform sampler2D shot;uniform float weight;
+void main(){frag=vec4(pow(texelFetch(shot,ivec2(gl_FragCoord.xy),0).rgb,vec3(2.2))*weight,1.);}`)
+  // A picture that fills the frame. `crop` is the part of it to show: left, top, width, height.
+  const placing = build(`uniform sampler2D shot;uniform vec4 crop;uniform float weight,side;
+void main(){
+  vec2 q=vec2(gl_FragCoord.x,side-gl_FragCoord.y)/side;
+  frag=vec4(pow(texture(shot,crop.xy+q*crop.zw).rgb,vec3(2.2))*weight,1.);
+}`)
+  const printing = build(`uniform sampler2D sum,type;uniform float fade,side;
+float hash(vec2 p){vec3 q=fract(vec3(p.xyx)*vec3(.1031,.1030,.0973));q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+void main(){
+  ivec2 p=ivec2(gl_FragCoord.xy);
+  vec3 c=pow(texelFetch(sum,ivec2(p.x,int(side)-1-p.y),0).rgb,vec3(1./2.2));
+  vec4 t=texelFetch(type,p,0);
+  c=(c*(1.-t.a)+t.rgb)*fade;
+  frag=vec4(c+(hash(gl_FragCoord.xy)+hash(gl_FragCoord.yx+71.)-1.)/1023.,1.);
+}`)
+  const texture = (format, unit) => {
+    const tex = gl.createTexture()
+    gl.activeTexture(gl.TEXTURE0 + unit)
+    gl.bindTexture(gl.TEXTURE_2D, tex)
+    gl.texStorage2D(gl.TEXTURE_2D, 1, format, size, size)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+    return tex
+  }
+  const active = gl.getParameter(gl.ACTIVE_TEXTURE)
+  gl.getExtension('EXT_color_buffer_float')
+  gl.getExtension('EXT_float_blend')
+  // The canvases have no alpha channel, and a copy must match their format.
+  const shot = texture(gl.RGB8, unit0), sum = texture(gl.RGBA16F, unit0 + 1), type = texture(gl.RGBA8, unit0 + 2)
+  const out = texture(gl.RGB10_A2, unit0 + 2)
+  const target = (tex) => {
+    const f = gl.createFramebuffer()
+    gl.bindFramebuffer(gl.FRAMEBUFFER, f)
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0)
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw Error('Incomplete film buffer')
+    return f
+  }
+  const total = target(sum), print = target(out)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+  gl.activeTexture(active)
+  // Leave the renderer's own state as it was.
+  function guard(work) {
+    const program = gl.getParameter(gl.CURRENT_PROGRAM), at = gl.getParameter(gl.ACTIVE_TEXTURE), vao = gl.getParameter(gl.VERTEX_ARRAY_BINDING)
+    const alignment = gl.getParameter(gl.UNPACK_ALIGNMENT)
+    gl.bindVertexArray(null)
+    gl.disable(gl.SCISSOR_TEST)
+    gl.viewport(0, 0, size, size)
+    ;[shot, sum, type].forEach((tex, i) => {
+      gl.activeTexture(gl.TEXTURE0 + unit0 + i)
+      gl.bindTexture(gl.TEXTURE_2D, tex)
+    })
+    work()
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.bindVertexArray(vao)
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, alignment)
+    gl.activeTexture(at)
+    gl.useProgram(program)
+  }
+  const pixels = new Uint32Array(size * size)
+  // Add light between two edges, given as shares of the width.
+  function add(program, weight, from, to) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, total)
+    gl.useProgram(program.p)
+    gl.uniform1i(program.loc('shot'), unit0)
+    gl.uniform1f(program.loc('weight'), weight)
+    const a = Math.round(from * size), b = Math.round(to * size)
+    gl.enable(gl.SCISSOR_TEST)
+    gl.scissor(a, 0, Math.max(0, b - a), size)
+    gl.enable(gl.BLEND)
+    gl.blendFunc(gl.ONE, gl.ONE)
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+    gl.disable(gl.BLEND)
+    gl.disable(gl.SCISSOR_TEST)
+  }
+  return {
+    gl,
+    picture(bitmap) {
+      const active = gl.getParameter(gl.ACTIVE_TEXTURE)
+      const tex = gl.createTexture()
+      gl.activeTexture(gl.TEXTURE0 + unit0)
+      gl.bindTexture(gl.TEXTURE_2D, tex)
+      gl.texStorage2D(gl.TEXTURE_2D, Math.floor(Math.log2(Math.max(bitmap.width, bitmap.height))) + 1, gl.RGBA8, bitmap.width, bitmap.height)
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, bitmap)
+      gl.generateMipmap(gl.TEXTURE_2D)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      gl.activeTexture(active)
+      return tex
+    },
+    lay: (tex, crop, { weight = 1, from = 0, to = 1 }) => guard(() => {
+      gl.activeTexture(gl.TEXTURE0 + unit0)
+      gl.bindTexture(gl.TEXTURE_2D, tex)
+      gl.useProgram(placing.p)
+      gl.uniform4f(placing.loc('crop'), ...crop)
+      gl.uniform1f(placing.loc('side'), size)
+      add(placing, weight, from, to)
+    }),
+    open: () => guard(() => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, total)
+      gl.clearColor(0, 0, 0, 0)
+      gl.clear(gl.COLOR_BUFFER_BIT)
+    }),
+    expose: ({ weight = 1, from = 0, to = 1 }) => guard(() => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+      gl.activeTexture(gl.TEXTURE0 + unit0)
+      gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, size, size)
+      add(adding, weight / samples, from, to)
+    }),
+    // Packed as 10 bits per channel, red lowest: x2bgr10le in FFmpeg.
+    develop(fade) {
+      guard(() => {
+        gl.activeTexture(gl.TEXTURE0 + unit0 + 2)
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, titles.canvas)
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
+        gl.bindFramebuffer(gl.FRAMEBUFFER, print)
+        gl.useProgram(printing.p)
+        gl.uniform1i(printing.loc('sum'), unit0 + 1)
+        gl.uniform1i(printing.loc('type'), unit0 + 2)
+        gl.uniform1f(printing.loc('fade'), fade)
+        gl.uniform1f(printing.loc('side'), size)
+        gl.drawArrays(gl.TRIANGLES, 0, 3)
+        gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_INT_2_10_10_10_REV, pixels)
+      })
+      const error = gl.getError()
+      if (error) throw Error('GL error ' + error)
+      return pixels
+    },
+  }
+}
+
+// ---------------------------------------------------------------- captions
+const titles = Object.assign(document.createElement('canvas'), { width: size, height: size }).getContext('2d')
+const font = new FontFace('Film', 'url(assets/inter.woff2)', { weight: '100 900' })
+document.fonts.add(await font.load())
+// Each caption has a title, a line of detail and an opacity. A wipe has an edge, as a share of
+// the width, and names what lies on either side of it.
+function letter(list, wipe) {
+  const c = titles, u = size / 2160
+  c.setTransform(1, 0, 0, 1, 0, 0)
+  c.clearRect(0, 0, size, size)
+  c.setTransform(u, 0, 0, u, 0, 0)
+  c.textBaseline = 'alphabetic'
+  c.fillStyle = '#fff'
+  c.shadowBlur = 46 * u
+  // A second pass deepens the soft shadow, so type stays legible over bright cloud.
+  const write = (text, x, y, font, spacing) => {
+    c.shadowColor = 'rgba(4,10,20,.62)'
+    c.letterSpacing = spacing
+    c.font = font
+    for (let i = 0; i < 2; i++) c.fillText(text, x, y)
+  }
+  for (const { title, detail, alpha = 1, large } of list) {
+    if (alpha <= 0) continue
+    c.globalAlpha = alpha
+    c.fontVariantNumeric = 'tabular-nums'
+    write(title, large ? 126 : 132, 1936, (large ? '600 168px' : '600 92px') + ' Film', large ? '-5px' : '-1.8px')
+    c.fontFeatureSettings = '"tnum"'
+    write(detail, 134, 2022, '450 58px Film', '0px')
+  }
+  if (wipe) {
+    const x = wipe.edge * 2160, alpha = wipe.alpha ?? 1
+    c.globalAlpha = alpha
+    const side = (text, at, from, to) => {
+      c.save()
+      c.beginPath()
+      c.rect(from, 0, to - from, 2160)
+      c.clip()
+      c.textAlign = at < 1080 ? 'left' : 'right'
+      write(text, at, 196, '600 64px Film', '-1px')
+      c.restore()
+    }
+    side(wipe.left, 132, 0, x)
+    side(wipe.right, 2028, x, 2160)
+    if (wipe.edge > 0 && wipe.edge < 1) {
+      c.globalAlpha = 1
+      c.shadowColor = 'rgba(4,10,20,.5)'
+      c.shadowBlur = 24 * u
+      c.fillRect(x - 3, 0, 6, 2160)
+    }
+  }
+  c.globalAlpha = 1
+}
+// Appear and leave within a span of seconds.
+const cue = (t, from, to, ramp = 0.22) => smooth(between(t, from, from + ramp)) * (1 - smooth(between(t, to - ramp, to)))
+
+// ---------------------------------------------------------------- the renderers
+// The canvases stay off the page, which would otherwise spend time showing them.
+const canvas = document.createElement('canvas')
+canvas.width = canvas.height = size
+const earth = await createRenderer(canvas)
+const film = camera(canvas)
+const overview = scenes[0]
+const utc = (hour) => hour + ':00:00Z'
+// Draw the shared renderer with a camera tuple. Its image plane is `sensor` wide. Every
+// part of the satellite scan is in place before the frame counts.
+async function shoot({ scene = overview, at, sun, hour, sensor, warm, ...opts }) {
+  const s = { ...scene, utc: hour ? utc(hour) : scene.utc, sun: sun ?? scene.sun }
+  const region = earth.regionAt(s, at)
+  if (warm) await earth.prepare(s, region)
+  await earth.complete(() => earth.render(s, at, { sensor: sensor ?? 36 / at[6], offset: 0, ...opts }, region))
+}
+const ready = (hours) => Promise.all(hours.map((h) => earth.prepare({ utc: utc(h) }, undefined)))
+const bitmap = async (url, width) => createImageBitmap(await (await fetch(url)).blob(), width ? { resizeWidth: width, resizeQuality: 'high' } : {})
+
+// ---------------------------------------------------------------- the film
+// A shot draws a moment `t` in seconds. `f` is the time of the frame it belongs to, for
+// values that rebuild the clouds and may only change once per frame. A shot with `layers`
+// is put together from several drawings. Each covers the frame between two edges.
+const PACIFIC = '2025-03-10T20'
+const date = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
+
+const opening = {
+  name: 'globe',
+  seconds: 6.4,
+  draw(t, f, opts) {
+    const lon = mix(-152, -122, smooth(t / 6.4))
+    return shoot({ at: [mix(4, 12, smooth(t / 6.4)), lon, 18900, 0, 0, 0, 35], sun: [-4.27, lon + mix(118, -2.4, smooth(t / 5.2))], hour: PACIFIC, sensor: 0.62, ...opts })
+  },
+  fade: (t) => smooth(t / 0.5),
+  captions: (t) => [
+    { title: 'Orbital', detail: 'A procedural Earth in WebGL 2', large: true, alpha: cue(t, 0.5, 3.3, 0.4) },
+    { title: 'Clouds from GOES-18', detail: '10 March 2025, 20:20 UTC', alpha: cue(t, 3.4, 99, 0.3) },
+  ],
+}
+
+// How the clouds are made, over one line of cumulus near the Line Islands. The camera ends
+// where Sentinel-2C was, so its picture can take the place of the simulation.
+const SENTINEL = [-10.377217, -151.199442, 786, 3.674519, 71.826723, 71.826723, 590.864742]
+const NOON = [-4.26537, -124.395774]
+const reach = Math.asin(((R + 786) / R) * Math.sin(SENTINEL[3] * rad)) / rad - SENTINEL[3]
+const LINE = along(SENTINEL[0], SENTINEL[1], SENTINEL[4], reach)
+const WINDOW = 48 // Width in km of the picture from Sentinel-2C.
+const FAR = 11700
+const width = (t) => Math.exp(mix(Math.log(FAR), Math.log(WINDOW), smoother(between(t, 0, 4.4)))) * Math.exp(-0.03 * Math.max(0, t - 3.6))
+function above(t) {
+  const span = width(t)
+  const k = clamp((span - WINDOW) / (FAR - WINDOW), 0, 1)
+  const height = 786 * Math.exp(Math.log(18900 / 786) * smooth(Math.log(Math.max(span, 300) / 300) / Math.log(FAR / 300)))
+  const at = look(mix(LINE[0], 12, k), mix(LINE[1], -122, k), height, SENTINEL[3] * (1 - k), SENTINEL[4], 35)
+  at[5] = at[4]
+  // The lens keeps its width at the distance of Sentinel-2C.
+  return { at, sensor: (span / WINDOW) * (36 / SENTINEL[6]) * (786 / height) }
+}
+const START = 1.5 // The camera waits until the picture has replaced the simulation.
+const FINER = [[0, 0], [9, 0], [11.5, 1], [20, 1]]
+const toPicture = (t) => smoother(between(t, 0.15, 1.3))
+const toVolume = (t) => smoother(between(t, 6.8, 8.1))
+const toPhoto = (t) => smoother(between(t, 12.7, 13.9)) - smoother(between(t, 15.4, 16.6))
+let sentinel
+const making = {
+  name: 'making',
+  seconds: 17.4,
+  load: async () => (sentinel ??= film.picture(await bitmap('weather/maps/passes/line.webp'))),
+  still: (t) => t < 1.4 || (t > 6.7 && t < 8.2) || (t > 8.9 && t < 11.6),
+  layers(t) {
+    if (t < 1.4) return [{ picture: true, from: 0, to: toPicture(t) }, { from: toPicture(t), to: 1 }]
+    const a = toVolume(t), b = toPhoto(t)
+    if (a < 1) return [{ picture: true, from: a, to: 1 }, { survey: true, from: 0, to: a }]
+    const k = width(t - START) / WINDOW
+    return [{ survey: true, from: b, to: 1 }, { image: sentinel, crop: [(1 - k) / 2, (1 - k) / 2, k, k], from: 0, to: b }]
+  },
+  draw: (t, f, opts) => shoot({ ...above(t - START), sun: NOON, hour: PACIFIC, finer: f < 1.4 ? 1 : keys(FINER, f), ...opts }),
+  captions: (t) => [
+    { title: 'It starts with GOES-18', detail: 'A picture from geostationary orbit. 500 m per pixel', alpha: cue(t, 1.2, 7.2, 0.3) },
+    { title: 'Volume', detail: 'Height, depth and light, estimated from the scan', alpha: cue(t, 7.5, 9, 0.3) },
+    { title: 'Procedural detail', detail: Math.round(100 * keys(FINER, t)) + '%', alpha: cue(t, 9, 12.7, 0.3) },
+    { title: 'Sentinel-2C, for comparison', detail: 'The same place within minutes. 10 m per pixel', alpha: cue(t, 12.8, 99, 0.3) },
+  ],
+  wipe(t) {
+    if (t < 2) return { edge: toPicture(t), left: 'GOES-18', right: 'Simulation', alpha: cue(t, 0.1, 1.5) }
+    if (t < 9) return { edge: toVolume(t), left: 'Simulation', right: 'GOES-18', alpha: cue(t, 6.7, 8.3) }
+    return { edge: toPhoto(t), left: 'Sentinel-2C', right: 'Simulation', alpha: cue(t, 12.6, 16.8) }
+  },
+}
+
+// Down to the same line of clouds.
+const SINK = [[0, 90], [2.4, 22], [4.6, 6], [7, 2.6]]
+const LEAN = [[0, 38], [2.4, 62], [4.6, 76], [7, 82]]
+const AWAY = [[0, 0], [2.4, 1.5], [4.6, 1.5], [7, 0]]
+const dive = {
+  name: 'dive',
+  seconds: 7,
+  draw(t, f, opts) {
+    const bearing = mix(300, 335, smooth(t / 7))
+    const place = along(...LINE, 150, keys(AWAY, t) / 111.2)
+    const height = keys(SINK, t), tilt = keys(LEAN, t)
+    const at = look(...place, height, Math.min(tilt, 68), bearing, 26)
+    at[3] = tilt
+    return shoot({ at, sun: sunOver(...LINE, mix(238, 246, t / 7), mix(44, 24, t / 7)), hour: PACIFIC, ...opts })
+  },
+  captions: (t) => [{ title: 'The same clouds, from the side', detail: altitude(keys(SINK, t)), alpha: cue(t, 0.1, 99, 0.3) }],
+}
+
+// Photographs from the Space Station, and the simulation from the same point.
+const EDGE = [[0, 0], [0.6, 0], [1.5, 0.5], [2.1, 0.56], [3, 1], [9, 1]]
+function photo(id, seconds, turn, closer) {
+  const s = scenes.find((s) => s.id === id)
+  let tex
+  // The film shows the central square of the photograph.
+  const crop = [(1 - 1 / s.aspect) / 2, 0, 1 / s.aspect, 1]
+  const edge = (t) => keys(EDGE, t)
+  return {
+    name: 'photo-' + id,
+    seconds,
+    load: async () => (tex ??= film.picture(await bitmap(`references/iss072e${id}.jpg`, Math.round(size * s.aspect)))),
+    layers: (t) => [{ image: tex, crop, from: edge(t), to: 1 }, { from: 0, to: edge(t) }],
+    draw(t, f, opts) {
+      const go = Math.max(0, t - 2.7), u = go * smooth(go / 1.2)
+      const at = s.camera.slice()
+      ;[at[0], at[1]] = along(at[0], at[1], at[4] + turn, 0.42 * u)
+      at[2] *= Math.exp(-closer * u)
+      return shoot({ scene: s, at, sensor: 36 / at[6] / s.aspect, ...opts })
+    },
+    captions: () => [{ title: s.title, detail: `NASA ISS072-E-${id}, ${date.format(new Date(s.utc))}` }],
+    wipe: (t) => ({ edge: edge(t), left: 'Simulation', right: 'NASA photograph' }),
+  }
+}
+const photos = [photo(1000000, 4.6, 0, 0.12), photo(421839, 4, 0, 0.12), photo(617674, 4, 20, 0.2), photo(394498, 4, 0, 0.12), photo(420661, 4, 0, 0.1), photo(394484, 4, 0, 0.06)]
+
+// Low over the Pacific, in the clouds of GOES-18.
+const low = (name, title, seconds, view, travel, sun) => ({
+  name,
+  seconds,
+  draw(t, f, opts) {
+    const at = view.slice()
+    ;[at[0], at[1]] = along(view[0], view[1], view[4], (travel * t) / 111.2)
+    return shoot({ at, sun: sun(t / seconds, view), hour: PACIFIC, time: t, ...opts })
+  },
+  captions: (t) => [{ title, detail: `Altitude ${altitude(view[2])}` + (name === 'evening' ? `, Sun at ${Math.max(0, Math.round(elevation(sun(t / seconds, view), view[0], view[1])))}°` : '') }],
+})
+const day = () => NOON
+const lows = [
+  low('cyclone', 'North Pacific cyclone', 3.4, [30, -128, 420, 58, -30, 0, 24], 42, day),
+  low('anvils', 'Storm anvils', 2.8, [-13, -153.2, 14, 76, 200, 0, 24], 3.4, () => [-4.27, -85]),
+  low('cumulus', 'Trade cumulus', 3.2, [-9.6, -151.2, 2.2, 80, 60, 0, 24], 1.1, day),
+  low('evening', 'Any time of day', 5, [-9.6, -151.2, 4, 80, 262, 0, 26], 1.3, (k, v) => sunOver(v[0], v[1], mix(280, 268, k), keys([[0, 44], [0.45, 17], [0.8, 4], [1, 0.8]], k))),
+  low('sea', 'From the water', 3.4, [-9.6, -151.2, 0.008, 94, 60, 0, 24], 0.02, day),
+]
+
+// Everywhere else, the weather analysis decides which clouds grow.
+const city = (key) => places.find((p) => p.city === key)
+function stop(name, title, detail, seconds, { scene, hour, at, sun, sensor }, travel, closer = 0) {
+  const base = at ?? scene.camera
+  return {
+    name,
+    seconds,
+    draw(t, f, opts) {
+      const at = base.slice()
+      ;[at[0], at[1]] = along(base[0], base[1], base[4], (travel * t) / 111.2)
+      at[2] *= Math.exp(-closer * t)
+      return shoot({ scene, hour, at, sun, sensor, ...opts })
+    },
+    captions: () => [{ title, detail }],
+  }
+}
+const view = (id) => {
+  const s = scenes.find((s) => s.id === id)
+  return { scene: s, sensor: 36 / s.camera[6] / s.aspect }
+}
+const stops = [
+  stop('orange', 'Orange River', 'Clouds from NOAA weather, for the rest of the Earth', 1.5, view(862232), 16),
+  stop('atlantic', 'South Atlantic', 'Stratocumulus, 120 km up', 1.4, { hour: '2025-03-26T09', at: [-20, 5, 120, 45, 30, 0, 35], sun: [0, -40] }, 34),
+  stop('cape-town', 'Cape Town', 'One of fourteen cities', 1.5, { scene: city('cape-town') }, 14, 0.05),
+  stop('naples', 'Naples', 'One of fourteen cities', 1.4, { scene: city('naples') }, 14, 0.05),
+  stop('sunrise', 'Namibia', 'Sunrise over the limb', 1.6, view(487315), 9),
+]
+
+const FLIGHT = [[0, 0], [3.9, 11], [6.6, 15.2], [10, 19.4], [11.4, 21.4], [14.5, 25.98]]
+const descent = {
+  name: 'descent',
+  seconds: 14.5,
+  load: () => ready([PACIFIC]),
+  // Detail and exposure settle at the pace of the flight.
+  pace: (t) => keys(FLIGHT, t),
+  draw: (t, f, { warm, ...opts }) => earth.complete(() => earth.fly(keys(FLIGHT, t), { ...opts, time: t })),
+  captions: (t) => [
+    { title: 'Orbit to sea level', detail: altitude(flight(keys(FLIGHT, t)).height), alpha: cue(t, 0.1, 11, 0.35) },
+    { title: 'Orbital', detail: 'kylemcdonald.github.io/globe-simulator', large: true, alpha: cue(t, 11.3, 99, 0.5) },
+  ],
+  fade: (t) => 1 - smooth(between(t, 13.7, 14.4)),
+}
+
+const shots = [opening, making, dive, ...photos, ...lows, ...stops, descent]
+window.shots = shots.map((s) => ({ name: s.name, frames: Math.round(s.seconds * FPS) }))
+
+// ---------------------------------------------------------------- frames
+const halton = (i, b) => {
+  let f = 1, r = 0
+  for (; i > 0; i = Math.floor(i / b)) r += (f /= b) * (i % b)
+  return r
+}
+// Offsets within a pixel, in an order unrelated to time.
+const offsets = Array.from({ length: samples }, (_, i) => (samples > 1 ? [halton(((i * 5) % samples) + 1, 2) - 0.5, halton(((i * 5) % samples) + 1, 3) - 0.5] : [0, 0]))
+let loaded, sending, drawn
+window.frame = async (index, n, first) => {
+  const shot = shots[index]
+  const pace = shot.pace ?? ((t) => t)
+  const whole = [{ from: 0, to: 1 }]
+  const layersAt = shot.layers ?? (() => whole)
+  if (loaded !== shot || first) {
+    loaded = shot
+    await shot.load?.()
+    // Fetch what the shot will need along its way, so that nothing arrives late.
+    const last = Math.round(shot.seconds * FPS)
+    for (let k = 0; n === 0 && k < last; k += 12) {
+      const { from, to, image, crop, ...change } = layersAt(k / FPS).find((l) => !l.image) ?? {}
+      await shot.draw(k / FPS, k / FPS, { warm: true, live: false, now: clock.ms, ...change })
+      if (k % 48 === 0) gc()
+    }
+    shot.origin = clock.ms += 1e5
+    drawn = false
+  }
+  film.open()
+  const f = n / FPS
+  const layers = layersAt(f).filter((l) => l.to > l.from)
+  // Two versions of the clouds in one frame cannot both ease, so each is complete at once.
+  const eases = !shot.still?.(f) && layers.filter((l) => !l.image).length === 1
+  for (const { from, to, image, crop, ...change } of layers) {
+    if (image) {
+      film.lay(image, crop, { from, to })
+      continue
+    }
+    for (let i = 0; i < samples; i++) {
+      const t = f + (((i + 0.5) / samples) * SHUTTER) / FPS
+      clock.ms = shot.origin + 1000 * pace(t)
+      // The first view of a shot is complete at once. Later ones ease, as in the app.
+      await shot.draw(t, f, { live: eases && drawn, now: clock.ms, nudge: offsets[i], grain: [5 * i, 3 * i], ...change })
+      drawn = true
+      film.expose({ from, to })
+      // The exposure meter answers in a later task.
+      await new Promise((r) => setTimeout(r, 0))
+    }
+  }
+  letter(shot.captions(f), shot.wipe?.(f))
+  const pixels = film.develop(shot.fade?.(f) ?? 1)
+  await sending
+  // Chromium uploads a blob twenty times as fast as an array.
+  sending = fetch('/frame', { method: 'POST', body: new Blob([pixels]) }).then((r) => {
+    if (!r.ok) throw Error('The encoder stopped')
+  })
+  // A blob keeps its memory until it is collected. Long shots would run out.
+  if (n % 16 === 15) gc()
+  return earth.stops
+}
+window.settled = () => sending

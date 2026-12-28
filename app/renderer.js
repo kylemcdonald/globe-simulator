@@ -767,6 +767,9 @@ void main(){
       drift: state.drift,
     }
     for (const [name, value] of Object.entries(values)) gl.uniform1f(l[name], value)
+    // The meter reads the light of the scene, whichever way the last view was shown.
+    gl.uniform1i(l.survey, 0)
+    gl.uniform1i(l.picture, 0)
     const adapting = expose(l, view, opts)
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     gl.viewport(0, 0, w, h)
