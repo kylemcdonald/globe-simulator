@@ -54,6 +54,7 @@ const names = {
   gulf2: 'High cloud bank',
 }
 const parts = { train: 'Training', dev: 'Validation', test: 'Held out', audit: 'New pass' }
+const formsChannel = 11
 const tips = [
   '500 m at nadir',
   'Height + motion',
@@ -137,7 +138,7 @@ function setURL() {
   }
   if (versions && view === 'compare') url.searchParams.set('before', '1')
   else url.searchParams.delete('before')
-  if (channel === 11 && !versions && view === 'compare') url.searchParams.set('forms', '1')
+  if (channel === formsChannel && !versions && view === 'compare') url.searchParams.set('forms', '1')
   else url.searchParams.delete('forms')
   history.replaceState(null, '', url)
 }
@@ -262,7 +263,7 @@ function update() {
     earlier.dataset.key = scene.key
   }
   $('inputTag').textContent = versions ? 'Previous' : 'GOES-18'
-  $('formKey').hidden = versions || view !== 'compare' || channel !== 11
+  $('formKey').hidden = versions || view !== 'compare' || channel !== formsChannel
   if (!$('formKey').hidden)
     $('guide').textContent =
       'Colors show which cloud shapes the simulation infers from GOES. Dark areas use the general cloud model. Select a point to zoom.'
@@ -289,7 +290,7 @@ function zoom(km, dx = 0, dy = 0) {
   update()
   setURL()
 }
-function reset() {
+function reset(nextChannel = 0) {
   pause()
   x = y = yaw = seconds = 0
   tilt = 41
@@ -298,7 +299,7 @@ function reset() {
   seed = detail = 1
   $('wipe').value = 50
   stage.style.setProperty('--cut', '50%')
-  $('channel').value = channel = 0
+  $('channel').value = channel = nextChannel
   update()
   setURL()
 }
@@ -466,7 +467,7 @@ async function loadScene(key) {
     displayInfo()
     status('')
     $('lab').hidden = false
-    reset()
+    reset(channel === formsChannel ? formsChannel : 0)
   } catch (error) {
     if (active === request) status('Could not load ' + next.key + '. ' + error.message)
   } finally {
@@ -520,7 +521,7 @@ function initLibrary() {
     }
 }
 function initControls() {
-  $('reset').onclick = reset
+  $('reset').onclick = () => reset()
   $('versions').onclick = () => {
     versions = !versions
     setURL()
@@ -683,12 +684,8 @@ async function init() {
   const stats = fetch('./samples/metrics.json')
     .then((r) => (r.ok ? r.json() : null))
     .catch(() => null)
+  if (!engine.stills && start.get('forms') === '1') channel = formsChannel
   await loadScene(start.get('scene') || 'descent')
-  if (scene && !engine.stills && start.get('forms') === '1') {
-    $('channel').value = channel = 11
-    update()
-    setURL()
-  }
   const km = Number(start.get('km'))
   if (scene && frameWidths().includes(km)) {
     zoom(km)

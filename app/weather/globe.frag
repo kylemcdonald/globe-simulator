@@ -147,6 +147,10 @@ float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,vec
     small*=1.+.25*edge*sparse;
     float height=textureLod(thermal,uv,0.).b*18.;
     vec3 shapes=cloudForms(mean,sigma,skew,ice,cover,height)*(1.-coarse);
+    // Maintain rounded tops through the center of dense, isolated banks.
+    float capWeight=ramp(.39,.61,mean)*ramp(.015,.034,sigma)*(1.-ramp(.61,.74,vicinity))
+                   *(1.-ice)*(1.-coarse)*(1.-shapes.y);
+    shapes.x=max(shapes.x,capWeight*.79);
     // Outside visible coverage, let broader swells carry the structure.
     if (coarse>.002) {
         float low=.77*swell(pos*.34)+.52*swell(pos.yzx*.76)+.19*swell(pos.zxy*1.59);
@@ -173,9 +177,19 @@ float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,vec
         float veil=mean+(.012+.63*sigma)*thread+.005*body;
         lum=mix(lum,max(.136,veil),fine*shapes.z);
     }
+    // High ice can sit above a lower, broken cloud layer.
+    // Keep its faster spatial variation under dense or textured ice, and
+    // fade it out along translucent filaments and over rounded water tops.
+    float mixed=ice*edge*(1.-shapes.z)*ramp(.21,.44,mean)*(1.-ramp(.80,1.,mean));
+    if(mixed>.001) {
+        vec3 puff=q+.084*warp+.018*patches.yzw;
+        float tufts=.73*swell(puff*1.72)+.51*swell(puff.yzx*3.44);
+        float face=tufts-.7*swell((puff+dir*.42)*1.72);
+        float variation=.076*tufts+.029*face+.044*small+.023*swell(puff.zxy*5.1);
+        lum+=fine*mixed*(variation+.031);
+    }
     float side=(swell(pos*.81)-swell((pos+.46*sun)*.81))*.066;
     return lum+side*fine*ramp(.22,.47,lum)*(1.-ice*.76)*(1.-shapes.x-shapes.y)*(1.-shapes.z);
-
 }
 
 vec3 space(vec2 frag,float r) {

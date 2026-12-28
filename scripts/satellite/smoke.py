@@ -47,6 +47,15 @@ def run(page, url):
     page.select_option("#channel", "11")
     assert page.is_visible("#formKey") and "forms=1" in page.url
     assert shot("#abi") != abi and shot("#simulation") == initial
+    page.reload()
+    loaded(page)
+    assert page.is_visible("#formKey") and page.input_value("#channel") == "11"
+    page.click("#next")
+    loaded(page)
+    assert page.is_visible("#formKey") and "scene=descent" not in page.url
+    page.click("#prev")
+    loaded(page)
+    assert page.is_visible("#formKey") and "scene=descent" in page.url
     page.select_option("#channel", "5")
     assert page.is_hidden("#formKey") and "forms=1" not in page.url
     assert shot("#abi") != abi

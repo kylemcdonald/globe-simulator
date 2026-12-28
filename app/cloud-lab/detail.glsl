@@ -39,7 +39,16 @@ vec3 cloudForms(float mean,float rms,float skew,float ice,float cover,float heig
     float water=1.-smoothstep(.13,.78,ice);
     float dense=smoothstep(.57,.90,cover)*smoothstep(.32,.54,mean);
     float deck=dense*water*(1.-smoothstep(-.23,-.055,skew))*(1.-smoothstep(.042,.075,rms));
-    float heap=water*(1.-deck)*smoothstep(.019,.048,rms)*smoothstep(.188,.36,mean);
+    // A smooth, bright sheet offers little evidence for a network of seams.
+    // Favor cellular texture for broken low decks and taller water clouds.
+    float tall=smoothstep(1.6,3.5,height);
+    float gaps=1.-smoothstep(-.44,-.19,skew);
+    deck*=mix(.20,1.,max(tall,gaps))*(1.-smoothstep(.71,.86,mean));
+    float flanks=smoothstep(.024,.057,rms);
+    float top=.76*smoothstep(.48,.66,mean)*smoothstep(.013,.036,rms)
+             *(1.-smoothstep(.71,.86,mean))*smoothstep(-.31,.005,skew);
+    float heap=water*(1.-deck)*max(flanks,top)*smoothstep(.224,.385,mean);
+    heap*=.72+.28*smoothstep(.29,.56,mean);
     float thin=smoothstep(.10,.75,ice)*smoothstep(2.4,6.,height)
              *(1.-smoothstep(.30,.51,mean))*(1.-smoothstep(.019,.045,rms));
     return vec3(heap,deck,thin);
@@ -51,7 +60,7 @@ float largeCells(float height,float skew) {
 
 // Height and sun-facing slope of overlapping rounded caps. The gap between
 // the two nearest surfaces controls soft contact shading at their junction.
-vec3 capSurface(vec2 q,vec2 sunDir,float footprint) {
+vec3 capSurface(vec2 q,vec2 sunDir,float footprint,bool billow) {
     vec2 tile=floor(q);
     vec2 st=fract(q);
     float near=8.,second=8.,sunward=8.;
@@ -73,10 +82,20 @@ vec3 capSurface(vec2 q,vec2 sunDir,float footprint) {
             second=r; adjacent=v;
         }
     }
+    if(billow) {
+        // Smooth minimum of the two distances keeps one continuous surface.
+        // A soft bump avoids sharp cracks in the middle of a cumulus top.
+        float seam=.148+1.07*footprint;
+        float h=max(0.,1.-(second-near)/seam);
+        float radius=near-.25*seam*h*h;
+        float z=1.135*exp(-2.35*radius)-.04;
+        normal=mix(normal,adjacent,.5*h);
+        return vec3(z,(1.14+z)*dot(sunDir,normal)-.44*smoothstep(.021,.206,near-sunward),.17*h);
+    }
     float z=sqrt(max(.025,1.-2.03*near));
-    float join=.083+.86*footprint;
+    float join=.139+.96*footprint;
     normal=mix(.5*(normal+adjacent),normal,smoothstep(0.,join,second-near));
-    float crease=exp((near-second)/(.052+.46*footprint))/(1.+6.*footprint);
+    float crease=exp((near-second)/(.066+.46*footprint))/(1.+6.*footprint);
     float shade=smoothstep(.018,.245,near-sunward);
     return vec3(z,1.56*dot(sunDir,normal)-.34*shade,crease);
 }
@@ -84,15 +103,15 @@ vec3 capSurface(vec2 q,vec2 sunDir,float footprint) {
 // Coordinates and pixel spacing are in km. Small caps ride on one larger
 // envelope. A bank has narrower cells with more visible seams.
 vec3 billows(vec2 q,vec2 sunDir,vec2 warp,vec2 fine,float pixel,bool deck) {
-    float scale=deck ? .454 : 1.58;
-    vec2 p=q/scale+(deck ? .215 : .132)*warp+(deck ? .078 : .023)*fine;
+    float scale=deck ? .454 : 1.548;
+    vec2 p=q/scale+(deck ? .18 : .126)*warp+(deck ? .05 : .025)*fine;
     float px=pixel/scale;
-    vec3 a=capSurface(p,sunDir,px);
+    vec3 a=capSurface(p,sunDir,px,!deck);
     mat2 turn=mat2(.80,.60,-.60,.80);
-    vec3 b=capSurface(turn*p*2.49+.16*warp+.05*fine+19.,turn*sunDir,px*2.49);
-    vec3 c=capSurface(p*6.17+.10*fine+42.,sunDir,px*6.17);
-    vec3 z=a+(.42+.16*a.x)*(b-vec3(.77,0.,.16))*(1.-smoothstep(.07,.27,px))
-            +(deck ? .24 : .32)*(c-vec3(.77,0.,.16))*(1.-smoothstep(.025,.12,px));
+    vec3 b=capSurface(turn*p*2.49+.16*warp+.05*fine+19.,turn*sunDir,px*2.49,!deck);
+    vec3 c=capSurface(p*6.17+.10*fine+42.,sunDir,px*6.17,!deck);
+    vec3 z=a+(deck ? .42+.18*a.x : .465+.208*a.x)*(b-vec3(.77,0.,.16))*(1.-smoothstep(.07,.27,px))
+            +(deck ? .135 : .32)*(c-vec3(.77,0.,.16))*(1.-smoothstep(.025,.12,px));
     return z;
 }
 
@@ -101,28 +120,30 @@ vec3 billows(vec2 q,vec2 sunDir,vec2 warp,vec2 fine,float pixel,bool deck) {
 vec3 marineBank(vec2 q,vec2 dir,vec2 warp,vec2 fine,float pixel,float large) {
     if(large<.001)return billows(q,dir,warp,fine,pixel,true);
     vec2 p=q/1.82+.114*warp+.039*fine;
-    vec3 macro=capSurface(p,dir,pixel/1.82);
-    macro+=.31*(capSurface(p*2.9+.056*fine,dir,pixel*1.59)-vec3(.76,0.,.17));
+    vec3 macro=capSurface(p,dir,pixel/1.82,false);
+    macro+=.31*(capSurface(p*2.9+.056*fine,dir,pixel*1.59,false)-vec3(.76,0.,.17));
     if(large>.999)return macro;
     return mix(billows(q,dir,warp,fine,pixel,true),macro,large);
 }
 
 float roundedLight(float mean,float body,float small,vec3 cap,float old) {
-    float relief=cap.x-.758+.487*cap.y-.072*cap.z;
+    float relief=cap.x-.76+.48*cap.y-.078*cap.z;
     float buildup=.108*body+.23*(cap.x-.744)+.053*small;
-    float base=mean+buildup*(1.-smoothstep(.29,.76,mean));
-    float shade=.54+.307*smoothstep(.35,.89,mean)+.082*body+.286*relief+.024*small;
+    float base=mean+buildup*(1.-smoothstep(.32,.765,mean));
+    float shade=.545+.299*smoothstep(.35,.89,mean)+.094*body+.319*relief+.020*small;
     shade-=.041*(1.-smoothstep(-.81,-.13,cap.y));
     shade+=.097*(old-.72);
-    float fill=smoothstep(.229,.555,base);
-    return mix(min(.207,old),clamp(shade,.425,.987),fill);
+    // Roll off sunlit highlights so the lobes remain visible inside a bright top.
+    if(shade>.868)shade=.868+.117*(1.-exp(-8.55*(shade-.868)));
+    float fill=smoothstep(.225,.539,base);
+    return mix(min(.207,old),max(shade,.402),fill);
 }
 
 float bankLight(float mean,float rms,float body,float small,vec3 cap,float large) {
     float relief=.72*(cap.x-.74)+.31*cap.y-.455*(cap.z-.21);
-    relief-=1.11*smoothstep(.50,1.02,cap.z)*(1.-smoothstep(.1,.66,cap.x));
+    relief-=1.08*smoothstep(.50,1.02,cap.z)*(1.-smoothstep(.1,.66,cap.x));
     relief+=large*(.41*(cap.x-.72)-.52*(cap.z-.18));
-    return mean+(.092+1.45*rms)*relief+(.005+.21*rms)*small+.62*rms*body;
+    return mean+(.091+1.50*rms)*relief+(.004+.14*rms)*small+.87*rms*body;
 }
 
 // With the same parameters on both renderers, a coherent billow contributes
