@@ -69,6 +69,10 @@ canvas { display: block; width: 100%; height: 100%; position: absolute; inset: 0
 #reference, #earlier { width: var(--size,100%); position: absolute; transform: translate(-50%,-50%); left: var(--x,50%); top: var(--y,50%); pointer-events: none }
 .tag, .annotation, .bar { position: absolute; pointer-events: none; z-index: 1 }
 .tag { top: 14px; left: 14px; display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 6px; font-size: 13px; font-weight: 550; background: #080f19c9; backdrop-filter: blur(8px); color: white }
+#formKey { position: absolute; top: 12px; right: 12px; display: grid; gap: 5px; padding: 8px 10px; background: #080f19df; color: white; font-size: 11px; border-radius: 7px; pointer-events: none }
+#formKey span::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: #ffa647 }
+#formKey span:nth-child(2)::before { background: #47dbb5 }
+#formKey span:nth-child(3)::before { background: #a694ff }
 .accent { color: var(--mint); background: #081b1be0 }
 .accent i { width: 7px; height: 7px; border-radius: 50%; background: currentColor }
 .annotation, .bar { bottom: 17px; font: 12px/1 var(--mono); color: white; text-shadow: 0 1px 4px #000d }

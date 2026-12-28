@@ -44,7 +44,11 @@ def run(page, url):
     assert shot("#abi") == abi
     page.click("#reset")
     assert shot("#simulation") == initial
+    page.select_option("#channel", "11")
+    assert page.is_visible("#formKey") and "forms=1" in page.url
+    assert shot("#abi") != abi and shot("#simulation") == initial
     page.select_option("#channel", "5")
+    assert page.is_hidden("#formKey") and "forms=1" not in page.url
     assert shot("#abi") != abi
     assert shot("#simulation") == initial
     page.click(".generated .picture")
@@ -52,10 +56,19 @@ def run(page, url):
     page.mouse.down()
     page.mouse.move(520, 380, steps=4)
     page.mouse.up()
-    assert (
-        page.locator("#reference").evaluate("el=>el.style.getPropertyValue('--x')")
-        != "50%"
-    )
+
+    def offset():
+        return float(
+            page.locator("#reference").evaluate(
+                "el=>parseFloat(el.style.getPropertyValue('--x'))"
+            )
+        )
+
+    before = offset()
+    assert before != 50 and "x=" in page.url
+    page.reload()
+    loaded(page)
+    assert abs(offset() - before) < 0.01
     page.click("#views [value=swipe]")
     page.locator("#wipe").fill("70")
     assert (

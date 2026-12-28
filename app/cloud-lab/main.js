@@ -66,6 +66,7 @@ const tips = [
   'Ice → white',
   '2.24 µm',
   '−10 to 10 K',
+  'Estimated',
 ]
 const fmt = new Intl.DateTimeFormat('en-GB', {
   day: 'numeric',
@@ -130,8 +131,14 @@ function setURL() {
   url.searchParams.set('view', view)
   if (visibleWidth() !== frameWidths()[0]) url.searchParams.set('km', visibleWidth())
   else url.searchParams.delete('km')
+  for (const [key, offset] of Object.entries({ x, y })) {
+    if (view !== 'volume' && Math.abs(offset) >= 0.0005) url.searchParams.set(key, offset.toFixed(3))
+    else url.searchParams.delete(key)
+  }
   if (versions && view === 'compare') url.searchParams.set('before', '1')
   else url.searchParams.delete('before')
+  if (channel === 11 && !versions && view === 'compare') url.searchParams.set('forms', '1')
+  else url.searchParams.delete('forms')
   history.replaceState(null, '', url)
 }
 function repaint() {
@@ -255,6 +262,10 @@ function update() {
     earlier.dataset.key = scene.key
   }
   $('inputTag').textContent = versions ? 'Previous' : 'GOES-18'
+  $('formKey').hidden = versions || view !== 'compare' || channel !== 11
+  if (!$('formKey').hidden)
+    $('guide').textContent =
+      'Colors show which cloud shapes the simulation infers from GOES. Dark areas use the general cloud model. Select a point to zoom.'
   $('inputStamp').textContent = versions ? 'Seed 1' : clock(scene.goes) + ' scan start'
   earlier.parentElement.setAttribute('aria-label', $('inputTag').textContent + ', press Enter to zoom')
   $('units').textContent = versions ? '10 m grid' : tips[channel]
@@ -520,6 +531,7 @@ function initControls() {
   $('channel').onchange = (e) => {
     channel = Number(e.target.value)
     update()
+    setURL()
   }
   $('seed').onclick = () => {
     seed = (seed % 999) + 1
@@ -616,6 +628,7 @@ function initControls() {
     frame.onpointerup = (e) => {
       if (!e.isPrimary || !down) return
       if (!down.moved && view === 'compare') cycle(...point(e))
+      if (down.moved && view !== 'volume') setURL()
       down = null
     }
     frame.onpointercancel = () => {
@@ -671,8 +684,19 @@ async function init() {
     .then((r) => (r.ok ? r.json() : null))
     .catch(() => null)
   await loadScene(start.get('scene') || 'descent')
+  if (scene && !engine.stills && start.get('forms') === '1') {
+    $('channel').value = channel = 11
+    update()
+    setURL()
+  }
   const km = Number(start.get('km'))
-  if (scene && frameWidths().includes(km)) zoom(km)
+  if (scene && frameWidths().includes(km)) {
+    zoom(km)
+    if (view !== 'volume') {
+      pan(Number(start.get('x')) || 0, Number(start.get('y')) || 0)
+      setURL()
+    }
+  }
   ;[results, appearance] = await Promise.all([stats, distances])
   $('images').hidden = !results?.images
   if (results) scoreTable()
