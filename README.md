@@ -190,7 +190,7 @@ The survey verifies that a grabbed point stays under the pointer, solar occlusio
 
 `python scripts/audit.py "$SIMULATOR_URL" --run baseline` renders 1,000 views at 960 × 600. Repeat with `--run revised` after a change. Each directory under `data/audit/` holds the PNGs, sheets of 50 images, and a CSV with camera parameters and image measurements. The default seed is 7218. Use `--ids 134 397 496` with a new run name to replay selected views. Targets sample equal areas on the sphere, altitudes sample five logarithmic bands from 8 m to 40,000 km, and solar time samples the full day. All views relight the overview weather hour with the bundled terrain.
 
-For an interactive comparison, put [audit.html](scripts/audit.html) next to matching `baseline/` and `revised/` directories and serve that folder over HTTP. The page uses the contact sheets as thumbnails. Link to a frame with a fragment such as `#0397`. A sibling `orbital-2160.mp4` adds film and download links.
+For an interactive comparison, put [audit.html](scripts/audit.html) next to matching `baseline/` and `revised/` directories and serve that folder over HTTP. The page uses the contact sheets as thumbnails. Link to a frame with a fragment such as `#0397`. The page links to `orbital-2160.mp4` and `review.pdf` when those files are in the same directory.
 
 `python scripts/film.py` renders the demo film at 2160 × 2160 and 60 frames per second to `data/film/`. Each frame averages eight exposures. Use `--size 720 --samples 1` for a quick draft and `--only` for single shots. Use `--out data/film/revised` for a separate set of masters and a new MP4, preserving any earlier film.
 

@@ -76,7 +76,9 @@
 </style>
 <header>
   <h1>Orbital <span id="count">Render comparisons</span></h1>
-  <a class="push" href="orbital-2160.mp4" id="film" hidden>Play film ↗</a>
+  <span class="push"></span>
+  <a href="review.pdf" id="review" hidden>Review PDF ↗</a>
+  <a href="orbital-2160.mp4" id="film" hidden>Play film ↗</a>
   <a href="orbital-2160.mp4" id="download" download hidden>Download MP4</a>
 </header>
 <main>
@@ -277,8 +279,11 @@ grid()
 const start = location.hash.slice(1) || '0134'
 jump(rows.some(r => r.id === start) ? +start : +rows[0].id)
 window.onhashchange = () => jump(Number(location.hash.slice(1)))
-fetch('orbital-2160.mp4', { method:'HEAD' }).then(r => {
-  if (r.ok) byId('film').hidden = byId('download').hidden = false
-})
+for (const id of ['review', 'film']) {
+  fetch(byId(id).href, { method:'HEAD' }).then(r => {
+    byId(id).hidden = !r.ok
+    if (id === 'film') byId('download').hidden = !r.ok
+  })
+}
 </script>
 </html>
