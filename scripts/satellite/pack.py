@@ -19,9 +19,9 @@ PUBLIC = ROOT / "public"
 LINK = Path("app/cloud-lab/samples")
 
 
-def velocity(folder, meta, motion):
+def velocity(folder, meta, motion, band="B02"):
     """Convert a 10 minute ABI pixel displacement into local east/south m/s."""
-    with np.load(folder / "B02.npz") as scan:
+    with np.load(folder / (band + ".npz")) as scan:
         project = Transformer.from_crs(meta["epsg"], str(scan["crs"]), always_xy=True)
         x, y = meta["x"], meta["y"]
         uv = np.asarray(project.transform([x, x + 1000, x], [y, y, y - 1000]))
@@ -29,6 +29,82 @@ def velocity(folder, meta, motion):
         jacobian = (uv[:, 1:] - uv[:, :1]) / steps[:, None]
     speed = blur(motion, 3.0) @ np.linalg.inv(jacobian).T * (1000 / 600)
     return speed.astype("f")
+
+
+def cirrus_velocity(folder, meta):
+    """Estimate the local ice drift, checking the match in both directions."""
+    frames = []
+    for key in ("B04", "ice_neighbor"):
+        with np.load(folder / (key + ".npz")) as scan:
+            refl = np.where(scan["dqf"] <= 1, scan["values"], 0)
+            value = np.nan_to_num(refl)
+            frames.append(
+                np.uint8(255 * np.sqrt(np.clip((value - 0.001) / 0.32, 0, 1)))
+            )
+    first, second = frames
+
+    def flow(a, b):
+        return cv2.calcOpticalFlowFarneback(a, b, None, 0.5, 3, 11, 5, 5, 1.25, 0)
+
+    forward = flow(first, second)
+    backward = flow(second, first)
+    y, x = np.indices(first.shape, dtype="f")
+    u, v = x + forward[..., 0], y + forward[..., 1]
+    reverse = cv2.remap(backward, u, v, cv2.INTER_LINEAR)
+    match = cv2.remap(second, u, v, cv2.INTER_LINEAR)
+    error = np.linalg.norm(forward + reverse, axis=2)
+    # A flat or nearly black return gives no useful motion estimate.
+    brightness = first.astype("f")
+    contrast = blur(brightness**2, 2) - blur(brightness, 2) ** 2
+    valid = (
+        (brightness > 18)
+        & (contrast > 49)
+        & (error < 0.7)
+        & (abs(match - brightness) < 26)
+    )
+    # Use the central 40 km of the 120 km ABI neighborhood.
+    center = np.s_[
+        len(first) // 2 - 10 : len(first) // 2 + 10,
+        len(first[0]) // 2 - 10 : len(first[0]) // 2 + 10,
+    ]
+    if valid[center].sum() < 20:
+        return None
+    sign = 1 if meta["lag"] >= 0 else -1
+    vectors = velocity(folder, meta, sign * forward, "B04")[center][valid[center]]
+    estimate = np.median(vectors, axis=0)
+    if (
+        np.linalg.norm(estimate) > 65
+        or np.median(np.linalg.norm(vectors - estimate, axis=1)) > 6
+    ):
+        return None
+    return estimate.astype(float).round(2).tolist()
+
+
+def vertical_profile(folder, meta, d, wind):
+    """Use confident single-layer samples to constrain overlapped columns."""
+    h = d["HT"]
+    retrieved = d["quality"] > 0.5
+    clear_ice = d["B04"] < 0.004
+    low = (
+        retrieved
+        & (h > 0.25)
+        & (h < 3.1)
+        & clear_ice
+        & (d["Phase"] < 2)
+        & (d["B02"] > 0.065)
+    )
+    high = retrieved & (h > 5.4) & (d["Phase"] >= 2) & (d["B04"] > 0.005)
+    # Avoid relying on just one oversampled 2 km retrieval.
+    result = {}
+    if low.sum() >= 192:
+        result["lowKm"] = round(float(np.median(h[low])), 2)
+        result["lowMps"] = np.median(wind[low], axis=0).astype(float).round(2).tolist()
+    if high.sum() >= 192:
+        result["iceKm"] = round(float(np.median(h[high])), 2)
+        flow = cirrus_velocity(folder, meta)
+        if flow is not None:
+            result["iceMps"] = flow
+    return result
 
 
 def controls(net, d, wind):
@@ -88,6 +164,7 @@ def export(folder, net, refs):
         d = dict(f)
     wind = velocity(folder, meta, d["motion"])
     maps = controls(net, d, wind)
+    meta["profile"] = vertical_profile(folder, meta, d, wind)
     meta["speed"] = round(
         float(np.median(np.linalg.norm(wind[16:-16, 16:-16], axis=-1))), 1
     )

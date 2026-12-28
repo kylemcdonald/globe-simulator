@@ -9,6 +9,50 @@ void main(){
   uv=vec2(pos.x,1.-pos.y);
 }`
 
+// Pool the 250 m controls into 2 km cells before smoothing. Treat cloud
+// types separately so gaps in one deck never pull its top toward the other.
+function topSurfaces(raw, low, high) {
+  const pooled = new Float32Array(20 * 20 * 4)
+  const stride = 160 * 160 * 4
+  for (let y = 0; y < 160; y++)
+    for (let x = 0; x < 160; x++) {
+      const i = (160 * y + x) * 4
+      const height = (raw[stride + i] * 18) / 255
+      const ice = raw[stride + i + 2] / 255
+      const band = raw[3 * stride + i]
+      const j = 4 * (20 * (y >> 3) + (x >> 3))
+      if (height < 3.1 && ice < 0.2 && band < 4 && raw[i] > 50) {
+        pooled[j] += height
+        pooled[j + 1]++
+      }
+      if (height > 5.4 && ice > 0.25 && band > 3) {
+        pooled[j + 2] += height
+        pooled[j + 3]++
+      }
+    }
+  const tops = new Uint8Array(20 * 20 * 2)
+  for (let y = 0; y < 20; y++)
+    for (let x = 0; x < 20; x++) {
+      let a = 64 * low,
+        b = 64,
+        c = 64 * high,
+        d = 64
+      for (let j = Math.max(0, y - 4); j <= Math.min(19, y + 4); j++)
+        for (let i = Math.max(0, x - 4); i <= Math.min(19, x + 4); i++) {
+          const w = Math.exp(-((x - i) ** 2 + (y - j) ** 2) / 4.5)
+          const k = 4 * (20 * j + i)
+          a += w * pooled[k]
+          b += w * pooled[k + 1]
+          c += w * pooled[k + 2]
+          d += w * pooled[k + 3]
+        }
+      const k = 2 * (20 * y + x)
+      tops[k] = Math.round((255 * a) / (3.1 * b))
+      tops[k + 1] = Math.round((255 * c) / (18 * d))
+    }
+  return tops
+}
+
 export async function renderer(canvas) {
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true })
   if (!gl) throw Error('Cloud lab needs WebGL 2.')
@@ -30,6 +74,8 @@ export async function renderer(canvas) {
   const loc = Object.fromEntries(
     [
       'iceFlow',
+      'lowProfile',
+      'iceProfile',
       'pass',
       'channel',
       'seed',
@@ -71,6 +117,8 @@ export async function renderer(canvas) {
   gl.texStorage2D(gl.TEXTURE_2D, 1, volume ? gl.RGBA16F : gl.RGBA8, size, size)
   const lower = texture('lowerColumns', 5, gl.TEXTURE_2D, gl.CLAMP_TO_EDGE)
   gl.texStorage2D(gl.TEXTURE_2D, 1, volume ? gl.RGBA16F : gl.RGBA8, size, size)
+  const surfaces = texture('topSurfaces', 6, gl.TEXTURE_2D, gl.CLAMP_TO_EDGE)
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG8, 20, 20)
   const fb = gl.createFramebuffer()
   gl.bindFramebuffer(gl.FRAMEBUFFER, fb)
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, layer, 0)
@@ -129,8 +177,27 @@ export async function renderer(canvas) {
     const heights = new Uint8Array(bytes, 160 * 160 * 4, 160 * 160 * 4)
     let highest = 0
     for (let i = 0; i < heights.length; i += 4) highest = Math.max(highest, heights[i])
+    const { lowKm, lowMps, iceKm, iceMps } = scene.profile ?? {}
+    function profile(location, height, velocity) {
+      gl.uniform4f(location, height ?? 0, ...(velocity ?? [0, 0]), velocity ? 1 : 0)
+    }
+    profile(loc.lowProfile, lowKm, lowMps)
+    profile(loc.iceProfile, iceKm, iceMps)
+    gl.activeTexture(gl.TEXTURE6)
+    gl.bindTexture(gl.TEXTURE_2D, surfaces)
+    gl.texSubImage2D(
+      gl.TEXTURE_2D,
+      0,
+      0,
+      0,
+      20,
+      20,
+      gl.RG,
+      gl.UNSIGNED_BYTE,
+      topSurfaces(raw, lowKm ?? 1.45, iceKm ?? 7.6),
+    )
     const top = (highest * 18) / 255 + 1.4
-    gl.uniform1f(loc.ceiling, total > 0 ? Math.max(top, 8.1) : top)
+    gl.uniform1f(loc.ceiling, total > 0 ? Math.max(top, (iceKm ?? 7.6) + 0.6) : top)
     corrected = baked = ''
   }
   function draw({

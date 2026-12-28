@@ -8,12 +8,15 @@ layout(location=1) out vec4 lowerColumn;
 uniform highp sampler2D lowerColumns;
 
 uniform sampler2DArray controls;
+uniform highp sampler2D topSurfaces;
 uniform sampler3D field;
 uniform highp sampler2D columns;
 uniform highp sampler2D residual;
 uniform vec3 seed;
 uniform vec3 light;
 uniform vec3 iceFlow;
+// Median top in km, estimated east/south velocity in m/s, motion validity.
+uniform vec4 lowProfile, iceProfile;
 uniform vec2 center;
 uniform vec2 angles;
 uniform float widthKm;
@@ -33,9 +36,17 @@ vec4 lookup(int layer,vec2 p) {
 
 // Inverse, short-range drift of a frozen weather field. Reuse the prepared
 // optical columns so animation does not require re-baking them.
-vec2 advect(vec2 p) {
+vec2 advect(vec2 p,float z) {
     if(seconds==0.) return p;
     vec2 mps=(lookup(4,p).xy*255.-128.)*.4;
+    // Only constrain the volume. Keep the overhead view on its local
+    // measured B02 flow. Without evidence of shear both follow that field.
+    if(z>=0.) {
+        float high=smoothstep(3.1,6.3,z);
+        float low=1.-smoothstep(2.7,3.1,z);
+        mps=mix(mps,lowProfile.yz,.68*low*lowProfile.w);
+        mps=mix(mps,iceProfile.yz,high*iceProfile.w);
+    }
     return p-seconds*.001*mps;
 }
 
@@ -195,7 +206,8 @@ vec4 cloud(vec2 p,float footprint,out vec4 lower) {
     float top=max(.14,altitude+lift);
     float depth=min(top-.04,.08+(.24+thick*thick*1.9)*sqrt(top)*(.36+.64*billow));
     // A warm B13 return plus B05 in excess of the B04 signal supports
-    // a low cloud seen through ice. The lower height is a marine prior.
+    // a low cloud seen through ice. Use nearby unobstructed tops when
+    // available, with a marine prior for scenes without a lower retrieval.
     vec4 bands=lookup(3,p);
     float mixed=ice*smoothstep(4.2,7.,altitude)*smoothstep(.50,.82,bands.a)
                *smoothstep(.019,.115,bands.g-.54*bands.r)
@@ -209,7 +221,11 @@ vec4 cloud(vec2 p,float footprint,out vec4 lower) {
         float lowTau=max(0.,tau-upperTau);
         float variation=clamp(1.+detail*.46*pile,.04,2.97);
         float lowTop=1.14+.77*billow+.35*detail*pile;
-        lower=vec4(mixed*lowTau*variation,clamp(lowTop,.55,2.96),.41+.39*billow,albedo);
+        if(lowProfile.x>0.) {
+            lowTop=lowProfile.x+.39*(billow-.5)+.22*detail*pile;
+        }
+        lowTop=clamp(lowTop,.25,3.05);
+        lower=vec4(mixed*lowTau*variation,lowTop,min(lowTop-.035,.41+.39*billow),albedo);
         tau-=mixed*lowTau;
         depth=mix(depth,.58+.52*thick,mixed);
     }
@@ -217,15 +233,40 @@ vec4 cloud(vec2 p,float footprint,out vec4 lower) {
     // retrieval. Crossfade optical depths instead of stretching a thin
     // cloud from its retrieved top down to the water.
     if(pass==2){
+        vec2 tops=textureLod(topSurfaces,p/40.+.5,0.).rg*vec2(3.1,18.);
         float sheet=ice*(1.-smoothstep(.28,.63,thick))*smoothstep(.003,.023,bands.r);
         float part=tau*(1.-sheet)*(1.-smoothstep(2.65,5.4,top));
+        // Across an overlap the ACHA height can jump by 10 km. Change
+        // the mass in each cloud, keeping the two surfaces continuous.
+        bool separate=iceProfile.x>0.;
+        if(separate) {
+            float upper=max(sheet,ice*smoothstep(2.8,5.8,top));
+            upper=max(upper,smoothstep(4.4,7.9,top));
+            part=tau*(1.-upper);
+            float measuredLow=lowProfile.x>0. ? lowProfile.x : 1.45;
+            lower.y=clamp(lower.y+(tops.x-measuredLow),.22,3.05);
+            lower.z=min(lower.z,lower.y-.03);
+        }
         float share=lower.x/max(.0001,lower.x+part);
         float lowTop=clamp(top,.15,3.05);
+        if(separate)lowTop=clamp(tops.x+.21*clamp(altitude-tops.x,-.6,.6)+lift*.65,.22,3.05);
         vec2 profile=vec2(lowTop,min(depth,lowTop-.04));
         lower=vec4(lower.x+part,mix(profile,lower.yz,share),albedo);
         tau-=part;
-        float high=max(7.6,altitude);
-        top=mix(max(3.22,top),high,sheet);
+        if(separate) {
+            top=tops.y+.18*clamp(altitude-tops.y,-.8,.8)+.41*lift;
+            // Modulate the ice alone, so its filaments can cross the
+            // independently moving low cloud without texturing its surface.
+            float thin=ice*(1.-smoothstep(.20,.60,thick));
+            if(thin>.001) {
+                float alignment=smoothstep(.09,.66,iceFlow.z);
+                float thread=fibers(p,iceFlow.xy,footprint,.22+.42*alignment);
+                tau*=clamp(1.+detail*thin*(.127+.126*alignment)*(thread-.33),.54,1.7);
+            }
+        } else {
+            float high=mix(7.6,altitude,smoothstep(5.4,8.4,altitude));
+            top=mix(max(3.22,top),high,sheet);
+        }
         depth=min(top-3.12,mix(depth,.54+.18*billow,sheet));
     }
     return vec4(tau,top,depth,albedo);
@@ -274,11 +315,17 @@ vec3 oblique() {
     vec2 slope=north*st/ct;
     vec2 ground=p+slope*focusZ;
     float trans=1.,rad=0.;
+    // Sunlight intercepted by an upper deck also shades the water
+    // clouds beneath it. Trace this extra segment only in mixed scenes.
+    float iceTop=iceProfile.x;
+    float lowTop=lowProfile.x>0. ? lowProfile.x : 1.45;
+    vec2 sunward=light.xy/max(light.z,.25);
     const int steps=112;
     float dz=ceiling/float(steps);
     for(int k=0;k<steps;k++) {
         float z=ceiling-(float(k)+.5)*dz;
-        vec2 s=advect(ground-slope*z);
+        vec2 point=ground-slope*z;
+        vec2 s=advect(point,z);
         if(max(abs(s.x),abs(s.y))>19.9) continue;
         vec4 c=columnAt(s,z);
         float below=c.y-z;
@@ -289,17 +336,26 @@ vec3 oblique() {
         f=f*f*(3.-2.*f);
         float depth=clamp(below/w,0.,1.);
         float n=noise3(vec3(s*4.,z*5.)).x+.54*noise3(vec3(s*11.,z*9.)).z;
-        float density=max(.05,1.+detail*.46*n*sin(depth*3.14159));
+        float grain=.46-.32*smoothstep(4.,7.,z)*(1.-smoothstep(.6,1.65,w));
+        float density=max(.05,1.+detail*grain*n*sin(depth*3.14159));
         float alpha=1.-exp(-c.x*density*(f.y-f.x)/ct);
         vec4 oc=columnAt(s+light.xy*.28,z+.28*light.z);
         float shadow=smoothstep(0.,.38,oc.y-z-light.z*.28)*(1.-exp(-oc.x));
         float lighting=(1.-.67*depth)*(1.-.58*shadow);
+        if(z<3.1 && iceTop>0.) {
+            vec2 high=advect(point+sunward*(iceTop-z),iceTop);
+            if(max(abs(high.x),abs(high.y))<19.9)
+                lighting*=.44+.56*exp(-columnAt(high,iceTop).x/max(.25,light.z));
+        }
         rad+=trans*alpha*lighting*c.w;
         trans*=1.-alpha;
         if(trans<.009)break;
     }
-    float lowShadow=columnAt(advect(ground+light.xy*min(focusZ,1.45)/light.z),1.45).x;
-    float shadow=lowShadow+textureLod(columns,advect(ground+light.xy*focusZ/light.z)/40.+.5,0.).x;
+    vec2 low=advect(ground+sunward*lowTop,lowTop);
+    float shadow=max(abs(low.x),abs(low.y))<19.9 ? columnAt(low,lowTop).x : 0.;
+    float higher=iceTop>0. ? iceTop : max(3.2,focusZ);
+    vec2 block=advect(ground+sunward*higher,higher);
+    if(max(abs(block.x),abs(block.y))<19.9)shadow+=columnAt(block,higher).x;
     return ocean(sqrt(rad+.016*mix(1.,exp(-.6*shadow),trans)));
 }
 
@@ -344,6 +400,6 @@ void main() {
     } else if(pass==3) {
         color=vec4(oblique(),1.);
     } else {
-        color=vec4(overhead(advect(p)),1.);
+        color=vec4(overhead(advect(p,-1.)),1.);
     }
 }

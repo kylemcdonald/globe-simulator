@@ -235,7 +235,7 @@ def goes(site):
     center = datetime.fromisoformat(meta["goes"])
     second = center + timedelta(minutes=10 if meta["lag"] >= 0 else -10)
     todo = [(f"B{i:02}", "CMIPF", center) for i in BANDS]
-    todo += [("neighbor", "CMIPF", second)]
+    todo += [("neighbor", "CMIPF", second), ("ice_neighbor", "CMIPF", second)]
     todo += [(field, prod, center) for prod, field in PRODUCTS.items()]
     catalogs = {}
     for name, product, stamp in todo:
@@ -246,11 +246,11 @@ def goes(site):
         if sig not in catalogs:
             catalogs[sig] = keys(product, stamp)
         scan = stamp.strftime("_s%Y%j%H%M")
-        channel = (
-            ("C02" if name == "neighbor" else "C" + name[1:])
-            if product == "CMIPF"
-            else ""
-        )
+        channel = ""
+        if product == "CMIPF":
+            channel = {"neighbor": "C02", "ice_neighbor": "C04"}.get(
+                name, "C" + name[1:]
+            )
         match = [(k, n) for k, n in catalogs[sig] if channel + "_G18" + scan in k]
         if not match:
             raise ValueError(f"No {name} {stamp}")

@@ -407,10 +407,19 @@ function displayInfo() {
   $('date').textContent = dateOf(scene) + '  ·  ' + geo(scene)
   $('split').textContent = parts[scene.split]
   $('refStamp').textContent = clock(scene.utc) + ' UTC'
-  $('speed').textContent =
-    'Median apparent drift ' +
-    scene.speed.toFixed(1) +
-    ' m/s. The angled view is an estimate and has no matching side-view photograph.'
+  const { lowKm, lowMps, iceKm, iceMps } = scene.profile ?? {}
+  const estimate = (name, km, velocity) =>
+    name +
+    ' near ' +
+    km.toFixed(1) +
+    ' km' +
+    (velocity ? ', drifting at ' + Math.hypot(...velocity).toFixed(1) + ' m/s' : '')
+  const layers = []
+  if (lowKm) layers.push(estimate('Low tops', lowKm, lowMps))
+  if (iceKm) layers.push(estimate('Ice tops', iceKm, iceMps))
+  $('speed').textContent = layers.length
+    ? layers.join('. ') + '. These scene estimates guide the 3D view.'
+    : 'Median apparent drift ' + scene.speed.toFixed(1) + ' m/s. The angled view is an estimate.'
   const difference = Math.round(Math.abs(scene.lag))
   const lag = (difference >= 60 ? Math.floor(difference / 60) + ' min ' : '') + (difference % 60) + ' s'
   $('readout').textContent =

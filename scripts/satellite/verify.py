@@ -64,6 +64,7 @@ def check():
         folder = ROOT / key
         for field in [
             "neighbor",
+            "ice_neighbor",
             *PRODUCTS.values(),
             *[f"B{band:02d}" for band in BANDS],
         ]:

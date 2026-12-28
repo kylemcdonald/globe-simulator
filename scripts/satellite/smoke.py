@@ -17,6 +17,37 @@ def loaded(page):
     page.wait_for_timeout(150)
 
 
+def check_drift(page):
+    """Change each velocity independently while keeping the observation fixed."""
+    result = page.evaluate("""async () => {
+        const {renderer} = await import('./renderer.js')
+        const canvas = document.createElement('canvas')
+        const engine = await renderer(canvas)
+        const sites = await (await fetch('./samples/index.json')).json()
+        const scene = sites.find(s => s.key === 'wisps')
+        const bytes = await (await fetch('./samples/wisps.bin')).arrayBuffer()
+        const {lowMps, iceMps} = scene.profile
+        if (!lowMps || !iceMps) throw Error('Missing independent drift estimates')
+        function render(overrides) {
+            engine.set({...scene, profile: {...scene.profile, ...overrides}}, bytes)
+            return [0,60].map(seconds => {
+                engine.draw({mode:3, seconds, pixels:384, width:16, tilt:.32})
+                if (engine.gl.getError()) throw Error('WebGL volume error')
+                return canvas.toDataURL()
+            })
+        }
+        const full = render({})
+        const low = render({iceMps:[0,0]})
+        const high = render({lowMps:[0,0]})
+        return {
+            sameAtCapture: new Set([full[0],low[0],high[0]]).size === 1,
+            separateMotion: new Set([full[0],full[1],low[1],high[1]]).size === 4
+        }
+    }""")
+    assert result["sameAtCapture"] and result["separateMotion"], result
+    print("Both velocity estimates affect the animation independently.")
+
+
 def run(page, url):
     page.goto(url + "?scene=descent&view=compare")
     loaded(page)
@@ -131,6 +162,7 @@ def run(page, url):
     for view in ["compare", "swipe", "volume"]:
         page.click(f"#views [value={view}]")
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    check_drift(page)
     page.add_init_script("""const original=HTMLCanvasElement.prototype.getContext
       HTMLCanvasElement.prototype.getContext=function(type,...args){
         return type==='webgl2'?null:original.call(this,type,...args)
