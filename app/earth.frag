@@ -131,11 +131,14 @@ float surfaceLight(vec3 p,float mu,float foot){
 // Deform the repeating detail volume in physical space. The two broad
 // eddies have different axes and lengths. Keep the same displacement and
 // local strength when switching from a volume to distant column shading.
-vec3 eddies(vec3 q,float foot,out float strength){
+vec3 eddies(vec3 q,float foot,float h,out float strength){
   vec4 a=textureLod(noiseMap,q.yzx/97.3+.43,log2(max(1.,foot*1.32)));
   vec4 b=textureLod(noiseMap,q.zxy/23.81+.57,log2(max(1.,foot*5.38)));
   strength=mix(.34,1.08,smoothstep(.34,.63,.62*a.z+.38*b.w));
-  q+=vec3(a.z-.5,a.w-.5,a.y-.71)*9.8+vec3(b.w-.5,b.x-.703,b.z-.5)*2.8;
+  // Low decks have little vertical room. Strong shear folds their
+  // shallow tops into long streaks. Keep the full roll in high towers.
+  float shear=mix(.18,1.,smoothstep(2.6,6.,h));
+  q+=shear*(vec3(a.z-.5,a.w-.5,a.y-.71)*9.8+vec3(b.w-.5,b.x-.703,b.z-.5)*2.8);
   return mat3(.36,.48,-.8,-.8,.6,0.,.48,.64,.6)*q;
 }
 // Signed distance into a cloud, positive inside. Billows scale with the
@@ -146,7 +149,7 @@ float cloud(vec2 m,float h,float foot,int octaves,out float size,out float creas
   float s=stretch(m);crease=0.;
   vec3 q=world*normalAt(m)*(R+h);
   float strength;
-  q=eddies(q,foot,strength);
+  q=eddies(q,foot,h,strength);
   // Rolling air bends the columns so that heads overhang their stems.
   if(foot<3.){
     vec4 a=textureLod(noiseMap,q/5.3+.19,log2(max(1.,foot*24.)));
@@ -168,6 +171,9 @@ float cloud(vec2 m,float h,float foot,int octaves,out float size,out float creas
   float boil=strength*(slab?mix(.9,.36,smoothstep(.5,1.6,size)):1.);
   // A small cloud is made of small billows.
   float amp=boil*min(1.25,.42*size*smoothstep(.2,2.4,size)),mid=boil*min(.935,1.2*size),low=boil*min(.347,.694*size);
+  float deck=slab?0.:smoothstep(.14,.48,size)*(1.-smoothstep(2.,3.6,base+size));
+  mid*=1.-.44*deck;
+  low*=1.-.57*deck;
   float reach=max(amp,mid);
   if(d<-reach*.5)return d;
   // Billows taper off away from the dome, so none break loose from it.
@@ -190,7 +196,7 @@ float cloud(vec2 m,float h,float foot,int octaves,out float size,out float creas
   }
   // Furrows end within the cloud. Only the map opens gaps through it.
   crease*=strength;
-  return max(d,whole-FURROW*size);
+  return max(d,whole-(FURROW+.10*deck)*size);
 }
 float cloud(vec2 m,float h,float foot,int octaves,out float size){float c;return cloud(m,h,foot,octaves,size,c);}
 // Extinction per km. Deep clouds hold more water. Small and flat ones let some light through.
@@ -471,7 +477,7 @@ Clouds columns(vec3 ro,vec3 rd,float end){
   float resolved=1.-smoothstep(.10,.62,foot);
   if(resolved>0.){
     float strength;
-    vec3 q=eddies((world*n)*(R+h),foot,strength);
+    vec3 q=eddies((world*n)*(R+h),foot,h,strength);
     vec4 billow=textureLod(noiseMap,q/7.9,log2(max(1.,foot*16.2)));
     float rim=textureLod(noiseMap,q.zxy/3.1+.37,log2(max(1.,foot*41.))).x;
     float relief=resolved*strength*(1.4*(billow.x-.70)+.8*(rim-.68));
@@ -543,6 +549,50 @@ void crowd(inout Clouds c,vec3 ro,vec3 rd,float end){
   float lit=mix(1.,sunlit(m,max(H+1.,roof+.4),foot),.55);
   vec3 light=solar(H,mu)*CROWD*(.035+.19*max(0.,mu)+.10*hg(dot(rd,sun),.5))*shade*lit+skylight(H,mu)*.42;
   over(c,light+night(mu)*shade,a*.96,t,.01);
+}
+
+// Lighting probes for a low deck. Work at the visibility-weighted point
+// along the ray, so one network evaluation covers all the occupied steps.
+float deckTop(vec2 m,float foot){
+  return sampleLevels(fieldMap,m,foot).x+MIDDLE;
+}
+void deckInputs(Clouds c,vec3 p,vec3 rd,float foot,out vec4 a,out vec4 b,out vec4 d){
+  vec2 m=ground(p);
+  vec3 n=zenith(p);
+  float h=altitude(p),mu=dot(n,sun),roof=deckTop(m,foot);
+  float floor_=sampleLevels(veilMap,m,foot).w;
+  float opacity=1.-c.trans;
+  float light=c.light.g/max(.001,opacity*solar(h,mu).g);
+  vec3 tangent=sun-n*mu;
+  vec2 along=normalize(tangent.xz-m*(tangent.y/(2.*R))+1.e-6)*stretch(m);
+  vec2 side=vec2(-along.y,along.x);
+  float span=max(.29,foot);
+  float west=deckTop(m+along*span,foot),east=deckTop(m-along*span,foot);
+  float ahead=deckTop(m+along*.86,max(.12,foot));
+  float across=.5*(deckTop(m+side*.46,max(.08,foot))+deckTop(m-side*.46,max(.08,foot)));
+  float shade=sampleLevels(shadeMap,m,max(.07,foot)).x;
+  a=vec4(mu,.5+.5*dot(rd,sun),-dot(rd,n),opacity);
+  b=vec4(.5*(roof-floor_),.5+1.45*(roof-h),light*2.5,.5+.75*(shade-h));
+  d=.5+vec4(west-roof,east-roof,ahead-roof,across-roof)*vec4(.94,.94,.58,.94);
+}
+#include <deck>
+void lightDeck(inout Clouds c,vec3 ro,vec3 rd){
+  if(c.trans>=1.)return;
+  vec3 p=ro+rd*c.depth,n=zenith(p);
+  float h=altitude(p),mu=dot(n,sun),foot=c.depth*pixel;
+  // Training covers downward daylight views of low liquid cloud. Keep
+  // the full volume lighting under anvils and when flying into a cloud.
+  float useNet=shadows*smoothstep(.42,.80,-dot(n,rd))*smoothstep(.09,.28,mu)
+    *(1.-smoothstep(2.35,3.45,h))*(1.-smoothstep(.35,.77,foot))
+    *smoothstep(.25,2.,c.depth);
+  if(useNet<=0.)return;
+  vec4 a,b,d;
+  deckInputs(c,p,rd,foot,a,b,d);
+  useNet*=smoothstep(.05,.23,b.x)*(1.-smoothstep(.86,1.24,b.x))
+    *(1.-smoothstep(.94,1.42,b.w));
+  vec2 light=deckLight(clamp(a,0.,1.),clamp(b,0.,1.),clamp(d,0.,1.));
+  vec3 scattered=solar(h,mu)*(light.x+vec3(.81,1.,1.29)*light.y);
+  c.light=mix(c.light,scattered*(1.-c.trans),.94*useNet);
 }
 
 // ---------------------------------------------------------------- air
@@ -913,6 +963,7 @@ void main(){
   if(!hit)color+=stars(world*rd)+(meter?0.:1.)*SUNLIGHT/(PI*sq(SUN_RADIUS))*(1.-smoothstep(SUN_RADIUS-.5*pixel,SUN_RADIUS+.5*pixel,edge));
   if(air.y>0.||hit){
     Clouds c=waterClouds(eye,rd,end);
+    lightDeck(c,eye,rd);
     ice(c,eye,rd,end);
     Air a=atmosphere(eye,rd,end,c,hit);
     if(survey){

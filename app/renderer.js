@@ -214,9 +214,10 @@ export async function createRenderer(canvas, progress = () => {}) {
     ),
   )
 
-  const [common, frag, observed, detail] = await Promise.all(
-    ['earth.glsl', 'earth.frag', 'observed.glsl', 'cloud-lab/detail.glsl'].map((f) => get(f).then((r) => r.text())),
+  const [common, imageSource, observed, detail, deck] = await Promise.all(
+    ['earth.glsl', 'earth.frag', 'observed.glsl', 'cloud-lab/detail.glsl', 'deck.glsl'].map((f) => get(f).then((r) => r.text())),
   )
+  const frag = imageSource.replace('#include <deck>', () => deck)
   const seen = '#define OBSERVED\n' + observed.replace('#include <detail>', () => detail)
   const head = '#version 300 es\n' + common + '\n'
   const lit = /* A visible Sun drives lens scatter. Evaluate it once per frame. */ `

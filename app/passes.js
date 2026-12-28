@@ -435,6 +435,20 @@ void main(){
     if(k.slabTop>frag.y){frag.y=k.slabTop;frag.z=-k.slabBase;}
   }
 #endif
+  // A marine deck rises in groups of thermals. Give neighboring billows
+  // a common shoulder and vary how much the deck thins in the gaps.
+  // Work in the field so the peak bounds and the shadows see the same tops.
+  float depth=frag.x-base;
+  float deck=smoothstep(.17,.6,depth)*(1.-smoothstep(1.9,3.6,frag.x));
+  if(deck>0.&&texel<3.){
+    vec3 area=noiseAt(home,48.7,texel),cap=noiseAt(home,16.4,texel);
+    vec3 q=home+vec3(area.z-.5,cap.z-.5,area.y-.71)*1.5/R;
+    vec3 head=noiseAt(q,6.35,texel);
+    float group=1.12*(area.x-.703)+.62*(area.z-.5);
+    float rise=.98*(cap.x-.703)+1.08*(head.x-.703)+.48*(head.z-.5);
+    float shape=group+rise*(1.-smoothstep(.32,1.8,texel));
+    frag.x+=deck*min(1.,depth)*clamp(shape,-.64,.53)*(1.-smoothstep(1.,3.,texel));
+  }
 }`
 
 // Limits of the cloud in each block of the field, widened by the reach of the billows: top
