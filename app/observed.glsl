@@ -127,7 +127,10 @@ float lowBrightness(vec3 n,float foot,Seen s,out float lobes,out float tuft){
   shapes.x=max(shapes.x,.79*ramp(.39,.61,mean)*ramp(.015,.034,sigma)*(1.-ramp(.61,.74,around))*(1.-ice)*(1.-shapes.y));
   float cut=.075*ramp(.18,.31,mean)*sparse;
   float y=cloudLight(mean-cut,sigma,ice,cover,skew,body,small,fine,height)+cut*(1.-fine);
-  float domed=(1.-ice)*ramp(.2,.42,mean+2.*sigma);
+  // Let the broad sheet breathe. A bright, locally uniform pixel offers
+  // little evidence for individual rising heads, even at full coverage.
+  float sheet=ramp(.42,.74,mean)*(1.-ramp(.025,.080,min(sigma,contrast*1.3)));
+  float domed=(1.-ice)*ramp(.2,.42,mean+2.*sigma)*(1.-.94*sheet);
   if(domed>.001){
     vec3 cap=caps(q,w,warp,f.yzw*GRAIN,foot);
     lobes=fine*domed*(cap.x-.74);
@@ -153,7 +156,7 @@ float lowBrightness(vec3 n,float foot,Seen s,out float lobes,out float tuft){
     float wisp=.84*brushed(at,along,1.08)+.36*brushed(at*2.56,along,1.10);
     y=mix(y,mean-.023+(.020+.34*sigma)*wisp+.37*sigma*cluster+.43*sigma*small,.94*linear*fine);
   }
-  return y;
+  return mix(y,mean,.85*sheet);
 }
 // Share of the light that high ice stops, with strands along its own axis.
 float iceOpacity(vec3 n,float foot,Seen s){
@@ -205,19 +208,38 @@ Column columnOf(vec3 n,float foot,Seen s,float base){
   // Below an opaque anvil only the core of the storm is known, by its brightness.
   float lid=ramp(.62,.86,s.ice);
   float core=ramp(.80,.95,s.mean)*ramp(.80,.95,s.ice)*ramp(6.,9.,s.high);
-  float tower=max(0.,s.high-base-.4);
+  float tower=max(0.,s.high-base-.4)*min(1.,amount);
   depth=mix(depth,mix(.3*min(depth,1.6),tower,core),lid);
   c.top=depth>.03?base+depth*relief:-1.;
   // Thin ice is a veil. Thick ice is a slab that swells toward the updraft. A slab hides what
   // is below, so it returns all the light that the satellite recorded there.
-  float body=step(.6,alpha),light=max(0.,s.total+(y-s.mean)*(.4+.6*lid));
-  float thick=body*(1.3*depthOf(light)+2.2*core)*relief;
-  c.slabTop=s.high+.35*(y-s.mean)*lid*4.;c.slabBase=c.slabTop-thick;
-  if(thick<.05||s.high<base+1.){c.slabTop=-30.;c.slabBase=30.;body=0.;}
+  // Transfer optical depth gradually from veil to volume. A binary ice
+  // threshold used to extrude a cliff along an entire brightness contour.
+  float body=ramp(.39,.94,alpha)*ramp(.75,2.,s.high-base);
+  float light=max(0.,s.total+(y-s.mean)*(.4+.6*lid));
+  float swellTop=0.;
+  if(body>0.){
+    vec3 q=n*R;
+    float detail=sky.w*(1.-ramp(1.,5.,foot));
+    swellTop=detail*(.25*swell(q*.075)+.12*swell(q.yzx*.255)+.08*swell(q.zxy*.68));
+    body=sat(body+.54*swellTop*ramp(0.,.25,body));
+  }
+  float thick=body*body*(1.22*depthOf(light)+2.2*core)*relief;
+  // Thin the edges from both sides, with rising cores and ragged outflow.
+  c.slabTop=s.high+.35*(y-s.mean)*lid*4.+swellTop+.48*(body-1.);
+  c.slabBase=c.slabTop-thick;
+  if(thick<.015){c.slabTop=-30.;c.slabBase=30.;}
   c.ice=-log(1.-min(alpha,.97)*(1.-.65*body))/.42;
   c.cover=mix(albedo(y),albedo(light),body);
   float g=s.weight;
   // Give way to the forecast near the limb, where the satellite sees clouds from the side.
-  if(g<1.){float k=ramp(.1,.8,g);if(c.top>0.)c.top=mix(base,c.top,k);if(c.top<base+.03)c.top=-1.;c.ice*=k;c.cover*=k;if(k<.5)c.slabTop=-30.;}
+  if(g<1.){
+    float k=ramp(.1,.8,g);
+    if(c.top>0.)c.top=mix(base,c.top,k);
+    if(c.top<base+.03)c.top=-1.;
+    c.ice*=k;c.cover*=k;
+    c.slabBase=mix(c.slabTop,c.slabBase,k);
+    if(thick*k<.015)c.slabTop=-30.;
+  }
   return c;
 }

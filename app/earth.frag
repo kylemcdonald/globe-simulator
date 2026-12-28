@@ -14,14 +14,16 @@ uniform sampler2DArray veilMap;
 uniform sampler2DArray waveMap;
 uniform sampler2D windMap, oldWind;
 uniform float windMix, drift;
-uniform sampler2D landMap, oceans, normals, tile, localMap, oldMap;
+uniform sampler2D landMap, normals, tile, localMap, oldMap;
+uniform sampler2DArray oceans;
+uniform vec3 subpoint;
 flat in vec3 solarDisk;
 flat in float solarFlux;
 out vec4 frag;
 
-const float TOP=14.2;
+const float TOP=18.5; // Include the highest retrieved clouds and their billows.
 // Match the light of coarse views to that of fine ones: thick ice, and clouds within a pixel.
-const float COARSE=2.8,CROWD=1.4;
+const float COARSE=1.85,CROWD=1.4;
 const float STREAMS=.526; // The rest is light that enters from the sides.
 const float REFLECT=1.06; // Reflectance of a very deep cloud, before its slope and shadows.
 const float FURROW=.123; // Depth of the furrows between billows, as a share of the cloud.
@@ -97,6 +99,45 @@ float shaded(vec2 m,float foot){
              +sunlit(m+cross_*.87,.02,foot)+sunlit(m-cross_*.87,.02,foot));
 }
 
+// A shadow map stores the envelope of all the clouds on the way to the Sun.
+// At sea level, joining two separated bands into one can put long black
+// strips through the glitter path. Resolve the layers along the light ray
+// itself where their separation is visible. Widen the footprint with distance.
+float surfaceLight(vec3 p,float mu,float foot){
+  if(shadows<=0.||mu<=0.)return 1.;
+  float resolved=smoothstep(.035,.13,mu)*(1.-smoothstep(.22,.85,foot));
+  float mapped=resolved<1.?shaded(ground(p),foot):1.;
+  if(resolved==0.)return mapped;
+  float blocked=0.,last=0.;
+  for(int i=0;i<24;i++){
+    // Finer steps in the boundary layer. The spherical correction matters at sunrise.
+    float f=float(i+1)/24.,h=.15+3.1*f+(TOP-3.25)*f*f*f;
+    float t=2.*h/(mu+sqrt(mu*mu+2.*h/R));
+    vec2 m=ground(p+sun*t);
+    float width=max(foot,.018+t*.009);
+    vec4 c=sampleLevels(fieldMap,m,width);
+    float floor_=sampleLevels(veilMap,m,width).w;
+    float pen=.05+.55*width+.48*(h-last);
+    vec2 lo=vec2(floor_,MIDDLE-c.w),hi=c.xz+MIDDLE;
+    vec2 opacity=smoothstep(vec2(.025),vec2(.5),hi-lo)
+      *smoothstep(vec2(-pen),vec2(pen),min(h-lo,hi-h));
+    blocked=max(blocked,max(opacity.x,opacity.y));
+    if(blocked>.998)break;
+    last=h;
+  }
+  return mix(mapped,1.-blocked*shadows,resolved);
+}
+
+// Deform the repeating detail volume in physical space. The two broad
+// eddies have different axes and lengths. Keep the same displacement and
+// local strength when switching from a volume to distant column shading.
+vec3 eddies(vec3 q,float foot,out float strength){
+  vec4 a=textureLod(noiseMap,q.yzx/97.3+.43,log2(max(1.,foot*1.32)));
+  vec4 b=textureLod(noiseMap,q.zxy/23.81+.57,log2(max(1.,foot*5.38)));
+  strength=mix(.34,1.08,smoothstep(.34,.63,.62*a.z+.38*b.w));
+  q+=vec3(a.z-.5,a.w-.5,a.y-.71)*9.8+vec3(b.w-.5,b.x-.703,b.z-.5)*2.8;
+  return mat3(.36,.48,-.8,-.8,.6,0.,.48,.64,.6)*q;
+}
 // Signed distance into a cloud, positive inside. Billows scale with the
 // parent and form a self-similar cascade, so every zoom reveals new edges.
 // `crease` is negative in the furrows between billows and positive on their crowns.
@@ -104,6 +145,8 @@ float vacant; // Km of clear air around an empty column.
 float cloud(vec2 m,float h,float foot,int octaves,out float size,out float crease){
   float s=stretch(m);crease=0.;
   vec3 q=world*normalAt(m)*(R+h);
+  float strength;
+  q=eddies(q,foot,strength);
   // Rolling air bends the columns so that heads overhang their stems.
   if(foot<3.){
     vec4 a=textureLod(noiseMap,q/5.3+.19,log2(max(1.,foot*24.)));
@@ -122,7 +165,7 @@ float cloud(vec2 m,float h,float foot,int octaves,out float size,out float creas
   if(size<=.001){vacant=max(0.,-f.y)/s;return -1.;}
   // Anvils are smooth ice. Only water cloud boils.
   slab=b>=a;
-  float boil=slab?mix(.9,.1,smoothstep(.5,1.6,size)):1.;
+  float boil=strength*(slab?mix(.9,.36,smoothstep(.5,1.6,size)):1.);
   // A small cloud is made of small billows.
   float amp=boil*min(1.25,.42*size*smoothstep(.2,2.4,size)),mid=boil*min(.935,1.2*size),low=boil*min(.347,.694*size);
   float reach=max(amp,mid);
@@ -146,6 +189,7 @@ float cloud(vec2 m,float h,float foot,int octaves,out float size,out float creas
     }
   }
   // Furrows end within the cloud. Only the map opens gaps through it.
+  crease*=strength;
   return max(d,whole-FURROW*size);
 }
 float cloud(vec2 m,float h,float foot,int octaves,out float size){float c;return cloud(m,h,foot,octaves,size,c);}
@@ -164,6 +208,11 @@ float hg(float c,float g){float m=1.+g*g-2.*g*c;return (1.-g*g)/(4.*PI*m*sqrt(m)
 vec3 skylight(float h,float mu){
   // Average radiance of the sky dome. The bounce table holds later orders.
   return lookup(bounceMap,max(h,.3),mu)*3.+solar(max(h,.2)+6.,mu)*rayleigh(0.)*vec3(.9,.95,1.)*.55;
+}
+// Illustrative moonlit exposure. Only the unlit part of Earth receives
+// this diffuse term. Land, water, clouds and the air scatter it separately.
+vec3 night(float mu){
+  return vec3(.00041,.00063,.00101)*(1.-smoothstep(-.18,-.015,mu));
 }
 
 // Sunlight that wanders through the droplets leaks around billows and below the shadow
@@ -226,7 +275,7 @@ vec3 cloudLight(vec3 p,vec2 m,float h,float d,float size,float crease,float foot
   vec3 dome=skylight(h,mu);dome=mix(dome,vec3(dot(dome,vec3(.3,.5,.2))),.87);vec3 sky=dome*(.50+.50*smoothstep(0.,.9,depth_))*open;
   // Light returned by the sea and the haze below.
   sky+=beam*max(0.,mu+.08)*.035*(1.-depth_);
-  return lit*beam*1.39+sky*.261;
+  return lit*beam*1.39+sky*.261+night(mu)*open*(.35+.65*depth_)*(.55+.45*side);
 }
 
 // `back` is light from beyond `depth`, seen through the gaps and more of the air.
@@ -253,9 +302,11 @@ Clouds march(vec3 ro,vec3 rd,float end){
     // graze the clouds may take longer steps, since they meet each surface at a slant.
     float foot=t*pixel,fine=max(.016,min(foot*mix(2.45,1.4,smoothstep(.1,.45,abs(climb))),.35/max(.04,abs(climb))));
     if(h<LOWEST-.02){
-      if(climb<=0.)break;
+      // At a grazing angle the ground curves away from the ray. A
+      // tangent-plane jump can skip the entire bank across the horizon.
+      float exitLow=shell(p,rd,LOWEST).y;
       before=t;outside=true;
-      t+=max(fine,(LOWEST-h)/climb*.98);continue;
+      t+=max(fine,exitLow);continue;
     }
     // Cross empty air in strides of the coarse peak map. It bounds every
     // cloud top within one of its cells, so nothing can be stepped over.
@@ -416,10 +467,11 @@ Clouds columns(vec3 ro,vec3 rd,float end){
   // The same cellular relief as the near volume, filtered at the footprint.
   float resolved=1.-smoothstep(.10,.62,foot);
   if(resolved>0.){
-    vec3 q=(world*n)*(R+h);
+    float strength;
+    vec3 q=eddies((world*n)*(R+h),foot,strength);
     vec4 billow=textureLod(noiseMap,q/7.9,log2(max(1.,foot*16.2)));
     float rim=textureLod(noiseMap,q.zxy/3.1+.37,log2(max(1.,foot*41.))).x;
-    float relief=resolved*(1.4*(billow.x-.70)+.8*(rim-.68));
+    float relief=resolved*strength*(1.4*(billow.x-.70)+.8*(rim-.68));
     hollow*=max(.5,1.+relief);
     shade=clamp(shade+relief,0.,1.);
   }
@@ -427,7 +479,7 @@ Clouds columns(vec3 ro,vec3 rd,float end){
   vec3 beam=solar(h,vertical);
   float lit=(.022+.225*face+.085*hg(cosine,.55)+.14*hg(cosine,.72)*exp(-size*1.4))*shade+.024;
   lit*=.33+.77*(1.-exp(-size*1.35));
-  c.light=(lit*beam+skylight(h,vertical)*.43)*hollow*total;
+  c.light=(lit*beam+skylight(h,vertical)*.43+night(vertical)*(.48+.52*sideways))*hollow*total;
   return c;
 }
 
@@ -461,7 +513,7 @@ void ice(inout Clouds c,vec3 ro,vec3 rd,float end){
     float toward=sampleLevels(veilMap,m+sun.xz*3.,t*pixel).x;
     float thick=exp(-.55*max(0.,toward)/max(.2,mu+.15));
     vec3 light=solar(H,mu)*(hg(cosine,.6)*.75+.055+.13*max(0.,mu))*mix(.55,1.,thick)*(.75+.35*a)+skylight(H,mu)*.2;
-    over(c,light,a,t,1.2/across);
+    over(c,light+night(mu)*.82,a,t,1.2/across);
   }
 }
 // Clouds smaller than a texel keep their mean cover and a trace of their relief.
@@ -482,7 +534,7 @@ void crowd(inout Clouds c,vec3 ro,vec3 rd,float end){
   float roof=max(v.w+v.z,max(f.x,f.z)+MIDDLE);
   float lit=mix(1.,sunlit(m,max(H+1.,roof+.4),foot),.55);
   vec3 light=solar(H,mu)*CROWD*(.035+.19*max(0.,mu)+.10*hg(dot(rd,sun),.5))*shade*lit+skylight(H,mu)*.42;
-  over(c,light,a*.96,t,.01);
+  over(c,light+night(mu)*shade,a*.96,t,.01);
 }
 
 // ---------------------------------------------------------------- air
@@ -507,7 +559,7 @@ void breathe(inout Air o,vec3 ro,vec3 rd,float start,float end,int count,float p
     vec3 r=rayleigh(h);float a=aerosol(h);vec3 e=r+1.1*a+absorb(h);
     vec3 tr=exp(-e*ds);
     float lit=h<13.&&ds*pixel<9.?sunlit(ground(p),h,max(t*pixel,ds*.06)):1.;
-    vec3 source=solar(h,mu)*(r*pr+a*pm)*lit+lookup(bounceMap,h,mu)*(r+a)*(.33+.27*lit);
+    vec3 source=solar(h,mu)*(r*pr+a*pm)*lit+(lookup(bounceMap,h,mu)*(.33+.27*lit)+night(mu)*.38)*(r+a);
     o.light+=o.trans*source*(1.-tr)/e;
     o.trans*=tr;last=next;
   }
@@ -539,23 +591,38 @@ float bar(vec2 m,out float shore){
   float bend=26.*sin(u*5.2)+9.*sin(u*17.+1.);
   vec2 n=normalize(vec2(-s.y,s.x));
   float across=dot(q-s*u,n)-bend,along=length(q-s*u-n*dot(q-s*u,n));
-  float wide=4.+(120.+45.*smoothstep(.3,.95,u))*pow(sin(PI*min(1.,.06+u*.94)),.62)*smoothstep(-.02,.16,u);
+  float wide=4.+(120.+45.*smoothstep(.3,.95,u))*pow(max(0.,sin(PI*min(1.,.06+u*.94))),.62)*smoothstep(-.02,.16,u);
   float rough=2.4*sin(m.x*.025+m.y*.013)+.8*sin(m.x*.09-m.y*.07);
   shore=wide+rough*smoothstep(0.,.2,u)-length(vec2(across,along));
   return -.9+2.7*smoothstep(-9.,46.,shore)+.12*sin(m.x*.11+m.y*.07)*smoothstep(0.,20.,shore);
 }
+vec4 wavesAt(vec2 uv,float layer,float f){
+  float lod=log2(max(1.,f*512.)),keep=1.-smoothstep(.012,.055,f);
+  // Unresolved waves contribute their mean variance, never a blurry
+  // repeating copy of the local slope. The mip chain holds E[slope²].
+  float mean=textureLod(waveMap,vec3(.5,.5,layer),9.).w;
+  if(keep<=0.)return vec4(0.,0.,0.,mean);
+  mat2 crossing=mat2(.872,.489,-.489,.872);
+  vec4 a=textureLod(waveMap,vec3(uv,layer),lod);
+  vec4 b=textureLod(waveMap,vec3(crossing*uv+.371,layer),lod);
+  // Independent phases with weights whose squared sum is one.
+  vec2 slope=(.8*a.yz+.6*(b.yz*crossing))*keep;
+  float variance=.64*max(0.,a.w-dot(a.yz,a.yz))+.36*max(0.,b.w-dot(b.yz,b.yz));
+  return vec4(dot(vec2(a.x,b.x),vec2(.8,.6))*keep,slope,mix(mean,variance,keep*keep));
+}
 vec4 swell(vec2 m,float foot,out float rough){
-  // Meters in, height and slope out.
-  mat2 turn=mat2(.809,.588,-.588,.809);
+  // Slow refraction bends the long swells and carries the ripples with them.
   float f=foot*1000.;
-  vec4 a=textureLod(waveMap,vec3(m/1024.,0.),log2(max(1.,f*.5)));
-  vec4 b=textureLod(waveMap,vec3(turn*m/149.,1.),log2(max(1.,f*3.44)));
-  vec4 c=textureLod(waveMap,vec3(m.yx/19.7,2.),log2(max(1.,f*26.)));
-  // Remove the visible repeat by fading each patch into its statistics.
-  float ka=1.-smoothstep(20.,90.,f),kb=1.-smoothstep(3.5,16.,f),kc=1.-smoothstep(.5,2.4,f);
-  vec2 g=a.yz*ka+(b.yz*turn)*kb+c.zy*kc;
-  rough=max(0.,a.w-ka*ka*dot(a.yz,a.yz))+max(0.,b.w-kb*kb*dot(b.yz,b.yz))+max(0.,c.w-kc*kc*dot(c.yz,c.yz))+.0022;
-  return vec4(a.x*ka+b.x*kb+c.x*kc,g,0.);
+  if(f>=130.){rough=.02;return vec4(0.);}
+  vec2 bend=textureLod(noiseMap,vec3(m/3811.,.37),0.).zw-.5;
+  vec2 q=m+165.*bend;
+  vec4 a=wavesAt(q/1024.,0.,f/1024.);
+  mat2 turn=mat2(.809,.588,-.588,.809);
+  q+=27.*(textureLod(noiseMap,vec3(q/619.,.61),0.).zw-.5);
+  vec4 b=wavesAt(turn*q/149.,1.,f/149.);
+  vec4 c=wavesAt(q.yx/19.7,2.,f/19.7);
+  rough=a.w+b.w+c.w+.0022;
+  return vec4(a.x+b.x+c.x,a.yz+b.yz*turn+c.zy,0.);
 }
 float relief(vec2 m,float foot,out float sand,out float shore){
   float r;float h=swell(m,foot,r).x;
@@ -573,7 +640,7 @@ vec3 skyGlow(vec3 p,vec3 d){
   }
   return l;
 }
-const vec3 DEEP_WATER=vec3(.0004,.003,.008);
+const vec3 DEEP_WATER=vec3(.00045,.0036,.009);
 struct Material{vec3 albedo,sea;float water;};
 Material combine(Material a,Material b,float k){
   return Material(mix(a.albedo,b.albedo,k),mix(a.sea,b.sea,k),mix(a.water,b.water,k));
@@ -604,12 +671,47 @@ Material mercator(Material base,sampler2D source,vec4 grid,vec2 uv,float foot,fl
   float finer=smoothstep(.75,1.36,scale/max(.001,density)),width=foot*scale;
   return sampleTile(base,source,cell/grid.w,width,finer*(1.-smoothstep(5.,18.,width)));
 }
-Material material(vec3 n,float foot,out vec3 tilted,out float cities,out float variance){
+// Where a pixel covers only a fraction of one global land texel, restore
+// relief and albedo contrast in nested bands. All distances are in km.
+// A regional or streamed map replaces this estimate wherever it is available.
+vec4 terrainBand(vec3 p,float span,float foot){
+  return textureLod(noiseMap,p/span,log2(max(1.,foot*128./span)))-vec4(.703,.71,.5,.5);
+}
+void terrain(inout Material ground_,vec3 n,vec3 local,float foot,inout vec3 props,out float lights){
+  lights=1.;
+  if(ground_.water>.999||foot>3.)return;
+  vec3 p=n*R;
+  vec4 ridge=terrainBand(p,86.5,foot);
+  vec4 hill=terrainBand(p.yzx+ridge.zwx*9.2,10.73,foot);
+  // These periods divide 1.28 km exactly, matching the reduced subpoint.
+  vec4 patch_=terrainBand(local.zxy+hill.xyz*.86,1.28,foot);
+  vec4 grain=terrainBand(local+patch_.yzw*.089,.16,foot);
+  vec4 soil=terrainBand(local.yzx+grain.zwx*.011,.02,foot);
+  vec4 texture_=ridge*.51+hill*.69+patch_*.67+grain*.6+soil*.47;
+  if(foot<.001){
+    vec4 stones=terrainBand(local.zxy+soil.yzw*.0016,.0025,foot);
+    texture_+=.49*stones+.36*terrainBand(local+stones.xyz*.00021,.0003125,foot);
+  }
+  vec3 rgb=ground_.albedo;
+  float leaf=smoothstep(-.008,.023,rgb.g-rgb.r);
+  float detail=1.-smoothstep(.32,3.,foot);
+  float ridges=abs(texture_.w+.17*ridge.x)-.1;
+  float value=clamp(.86*texture_.z+.54*texture_.x+.62*ridges,-.55,.57);
+  ground_.albedo*=1.+detail*(vec3(value)+vec3(-.51,.31,-.29)*texture_.y*leaf);
+  props.rg+=detail*(.23+.26*length(props.rg-.5))*(texture_.zw+.46*texture_.xy);
+  // Preserve broad urban footprints and let small groups of lights
+  // resolve within them as the camera descends.
+  float cluster=smoothstep(-.04,.24,ridge.w+.9*hill.y+.6*patch_.z+.55*grain.y+.4*soil.w);
+  lights=mix(1.,.17+2.1*cluster,detail);
+}
+Material material(vec3 n,vec3 local,float foot,out vec3 tilted,out float cities,out float variance){
   vec2 uv=vec2(atan(n.x,n.z)*(.5/PI)+.5,.5-atan(n.y,length(n.xz))/PI);
   // Longitude texels converge at high latitudes. Filter by their physical width.
   float l=log2(max(1.,foot*float(textureSize(landMap,0).x)/40030./max(.025,length(n.xz))));
   vec3 land=textureLod(landMap,uv,l).rgb,props=textureLod(normals,uv,max(l-1.,0.)).rgb;
-  Material base=Material(pow(land,vec3(2.08))*vec3(.56,.55,.54),DEEP_WATER,textureLod(oceans,uv,l).r);
+  Material base=Material(pow(land,vec3(2.08))*vec3(.56,.55,.54),DEEP_WATER,textureLod(oceans,vec3(uv,0.),l).r);
+  float lights;
+  terrain(base,n,local,foot,props,lights);
   float density=0.,cosine=max(.08,length(n.xz)),lat=(.5-uv.y)*PI;
   if(detail>0.){
     vec2 coord=(vec2(uv.x*360.-180.,lat*180./PI)-rect.xy)/(rect.zw-rect.xy);
@@ -626,21 +728,25 @@ Material material(vec3 n,float foot,out vec3 tilted,out float cities,out float v
   }
   vec3 east=normalize(vec3(n.z,0.,-n.x)+1.e-6);
   tilted=normalize(n+(east*(props.r-.5)+cross(n,east)*(props.g-.5))*.84);
-  cities=pow(sat((props.b-.073)*1.33),1.67);
+  float urban=textureLod(oceans,vec3(uv,1.),l).r;
+  cities=pow(sat((urban-.022)*1.03),1.48)*lights;
   // Mean square slope of an unresolved sea (Cox-Munk). The low-level
   // wind weakens at the surface, especially over sheltered inland water.
   vec2 air=uv-vec2(drift/(2.*PI*R),0.);
   float lod=max(l-3.,0.);
   float speed=length(textureLod(windMap,air,lod).rg-.502)*80.;
   if(windMix<1.)speed=mix(length(textureLod(oldWind,air,lod).rg-.502)*80.,speed,windMix);
-  float fetch=textureLod(oceans,uv,max(l,1.)).r;
+  float fetch=textureLod(oceans,vec3(uv,0.),max(l,1.)).r;
   variance=.003+.00512*min(20.,speed)*.75*fetch;
   return base;
 }
 vec3 surface(vec3 ro,vec3 rd,inout float t){
   vec3 p=ro+rd*t;vec2 m=ground(p)*1000.;float foot=t*pixel,sand=-9.,shore=-99.;
+  vec3 tilted;float cities,variance;
+  vec3 local=subpoint+world*(rd*t+height*zenith(ro));
+  Material ground_=material(world*zenith(p),local,foot,tilted,cities,variance);
 #ifndef DISTANT
-  if(height<1.5&&t<9.){
+  if(height<1.5&&t<9.&&(ground_.water>.01||bank>0.)){
     // Trace displaced water and sand near the viewer.
     float a=max(0.,shell(ro,rd,.0036).x),b=t+min(t*.25,.06);
     vec2 low=shell(ro,rd,-.0018);if(low.x>0.&&low.y>low.x)b=low.x;
@@ -670,24 +776,25 @@ vec3 surface(vec3 ro,vec3 rd,inout float t){
   vec3 east=normalize(vec3(up.y,-up.x,0.)),north=cross(east,up);
   vec3 n=normalize(up-east*s.y-north*s.z);
   base=sampleLevels(veilMap,ground(p),foot).w;
-  float lit=shaded(ground(p),foot);
+  float lit=surfaceLight(p,mu,foot);
   vec3 light=solar(.002,mu);
   vec3 ambient=skylight(.01,mu);
   if(sand>s.x&&shore>-4.){
     float wet=1.-smoothstep(3.,20.,shore);
     vec3 albedo=mix(vec3(.33,.25,.17),vec3(.085,.062,.045),.35+.65*wet);
     albedo*=.8+.4*textureLod(noiseMap,vec3(m*.05,.3),0.).z;
-    return albedo*(light*lit*max(0.,mu+.05)/PI+ambient*.32);
+    return albedo*(light*lit*max(0.,mu+.05)/PI+ambient*.32+night(mu)*2.);
   }
-  vec3 tilted;float cities,variance;
-  Material ground_=material(world*up,foot,tilted,cities,variance);
   rough=mix(rough,variance,smoothstep(.008,.13,foot));
   // Thin and unresolved clouds shade the surface by their mean opacity.
   vec4 thin=sampleLevels(veilMap,ground(p+sun*(1.5/max(.08,mu))),foot);
   float below=mix(1.,(1.-.8*thin.y)*exp(-.3*thin.x),shadows);
   lit*=below;ambient*=.55+.45*below;
-  vec3 land=ground_.albedo*(light*lit*max(0.,dot(tilted*world,sun))/PI+ambient*.55);
-  land+=vec3(1.,.52,.18)*cities*.028*(1.-smoothstep(-.21,.0,mu));
+  // A sunless patch under a cloud deck still receives scattered daylight.
+  vec3 overcast=vec3(.024,.030,.036)*(1.-lit)*smoothstep(-.05,.45,mu);
+  vec3 land=ground_.albedo*(light*lit*max(0.,dot(tilted*world,sun))/PI+ambient*.55+overcast);
+  land+=night(mu)*(.095+2.9*ground_.albedo);
+  land+=vec3(1.,.57,.24)*cities*.013*(1.-smoothstep(-.21,.0,mu));
   if(ground_.water<.004)return land;
   float v=max(.012,dot(n,-rd));
   vec3 half_=normalize(sun-rd);
@@ -708,9 +815,13 @@ vec3 surface(vec3 ro,vec3 rd,inout float t){
   if(high<1.)sky=mix(skyGlow(p+up*.002,mirror),sky,high);
 #endif
   sky*=mix(vec3(1.),vec3(.72,.66,.62),1.-smoothstep(.02,.2,dot(mirror,up)));
-  vec3 body=ground_.sea*(light*lit*max(0.,mu)*1.3+ambient*1.35);
+  // Beneath a low deck diffuse light still penetrates the water. At short
+  // range the waves resolve some of the variation in that upwelling light.
+  float nearSea=1.-smoothstep(.01,.1,foot);
+  float diffuse=nearSea*smoothstep(-.05,.3,mu)*clamp(.32+.105*s.x+.44*s.y,.10,.55);
+  vec3 body=ground_.sea*(light*lit*max(0.,mu)*1.3+ambient*1.35+diffuse);
   float foam=smoothstep(-7.,-1.,shore)*smoothstep(.45,.7,textureLod(noiseMap,vec3(m*.035,seaTime*.02),0.).x+.2*sin(shore*.8+seaTime));
-  vec3 result=mix(body,sky,fresnel)+glint;
+  vec3 result=mix(body,sky,fresnel)+glint+night(mu)*(.11+.36*fresnel+.18*abs(s.x));
   return mix(land,mix(result,(light*lit*.3+ambient)*.35,foam*.55),ground_.water);
 }
 

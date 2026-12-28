@@ -13,7 +13,7 @@ const PEAK = 256
 // dissolves in, so detail never appears or leaves at once.
 const SPARE = 2
 const DISSOLVE = 480
-const TOP = 14.2
+const TOP = 18.5
 // Above this distance every ray can integrate cloud columns. Specialize
 // the identical shader to avoid reserving registers for individual billows.
 const RANGE = 240
@@ -129,7 +129,24 @@ export async function createRenderer(canvas, progress = () => {}) {
     ['regions', 'cities'].map((name) => get('assets/' + name + '.json').then((r) => r.json())),
   )
   asset('landMap', upload('assets/earth.jpg', false, true, 'landMap'))
-  asset('oceans', upload('assets/water.png', true, true, 'oceans'))
+  // Store water and night lights in two single-channel layers so the
+  // image pass still fits the WebGL 2 minimum of sixteen texture units.
+  texture('oceans', array, gl.R8, [max, max / 2], { layers: 2, mip: true })
+  gl.texParameteri(array, gl.TEXTURE_WRAP_S, gl.REPEAT)
+  ready.push(Promise.all(['water.png', 'lights.jpg'].map(async (file, layer) => {
+    const bitmap = await createImageBitmap(await (await get('assets/' + file)).blob(), {
+      colorSpaceConversion: 'none', resizeWidth: max, resizeHeight: max / 2, resizeQuality: 'high',
+    })
+    gl.activeTexture(gl.TEXTURE0 + slots.indexOf('oceans'))
+    gl.bindTexture(array, maps.oceans.tex)
+    gl.texSubImage3D(array, 0, 0, 0, layer, max, max / 2, 1, gl.RED, gl.UNSIGNED_BYTE, bitmap)
+    bitmap.close()
+  })).then(() => {
+    gl.activeTexture(gl.TEXTURE0 + slots.indexOf('oceans'))
+    gl.bindTexture(array, maps.oceans.tex)
+    gl.generateMipmap(array)
+    progress('oceans')
+  }))
   asset('normals', upload('assets/relief.jpg', false, true, 'normals'))
   asset('cirrusMap', upload('controls/cirrus.webp', true, false, 'cirrusMap'))
 
@@ -756,6 +773,11 @@ void main(){
     const distant = view.height >= range + TOP
     const l = use(distant ? (fading ? 'changing' : 'distant') : (fading ? 'fading' : 'image'))
     gl.uniform3fv(l.eye, view.eye)
+    // Subpoint modulo the repeat length of the fine ground texture. Reduce
+    // in double precision before adding the ray offset in the fragment shader.
+    const [x, y, z] = view.eye
+    gl.uniform3fv(l.subpoint, [0, 1, 2].map((i) =>
+      ((view.world[i]*x + view.world[i+3]*(y+R) + view.world[i+6]*z) * R / (R+view.height)) % 1.28))
     gl.uniformMatrix3fv(l.axes, false, view.axes)
     gl.uniform2fv(l.lens, view.lens)
     for (const name of ['rect', 'localRect', 'oldRect']) gl.uniform4fv(l[name], view[name] || [0, 0, 0, 0])
@@ -824,13 +846,16 @@ void main(){
     const limit = Math.log2(0.8 / Math.max(1e-6, direct * 0.34))
     if (count < 8) return Math.min(limit, goal ?? DAYLIGHT)
     const seen = luminance.subarray(0, count).sort()
-    const top = seen[Math.floor(count * 0.985)]
+    // A narrow path of reflected Sun can be brighter than the rest of
+    // the scene by orders of magnitude. Keep diffuse subjects in the
+    // sample even if the water occupies the whole upper percentile.
+    const top = Math.min(7, seen[Math.floor(count * 0.985)])
     // The night side of the globe says nothing about its day side.
     let first = 0, sum = 0
     while (first < count && seen[first] <= top * 0.03) first++
     if (first === count) return Math.min(limit, DAYLIGHT)
     for (let i = first; i < count; ++i) sum += Math.log(seen[i])
-    const high = seen[first + Math.floor((count - first) * 0.94)]
+    const high = Math.min(7, seen[first + Math.floor((count - first) * 0.94)])
     const middle = Math.exp(sum / (count - first))
     // Keep bright clouds just below white, and a dim, even view from turning gray.
     const want = Math.min(cap, limit, Math.log2(Math.min(0.93 / high, 0.21 / middle)))
