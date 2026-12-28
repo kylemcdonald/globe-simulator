@@ -318,7 +318,7 @@ const opening = {
   },
   fade: (t) => smooth(t / 0.5),
   captions: (t) => [
-    { title: 'A procedural global cloud simulator', detail: 'in webgl2', alpha: cue(t, 0.5, 3.3, 0.4) },
+    { title: 'A procedural global cloud simulator', detail: 'in WebGL2', alpha: cue(t, 0.5, 3.3, 0.4) },
     { title: 'Clouds from GOES-18', detail: '10 March 2025, 20:20 UTC', alpha: cue(t, 3.4, 99, 0.3) },
   ],
 }
@@ -363,15 +363,15 @@ const making = {
   },
   draw(t, f, opts) {
     const { at, sensor } = above(t - START)
-    const pitch = Math.atan(0.05 * sensor) * smoother(between(t, 16.65, 17.2))
-    return shoot({ at: tilt(at, pitch), sensor, sun: NOON, hour: PACIFIC, ...opts })
+    const progress = smoother(between(t, 16.65, 17.2))
+    return shoot({ at: tilt(at, progress, 0.15, at[5]), sensor, sun: NOON, hour: PACIFIC, ...opts })
   },
   // The bottom caption belongs to the revealed layer. Keep the divider clear
   // of it in both directions, including when the Sentinel image slides out.
   captions: (t) => [
     { title: 'It starts with GOES-18', detail: 'A picture from geostationary orbit. 500 m per pixel', alpha: cue(t, 1.2, 6.8, 0.3) },
     { title: 'Volume', detail: 'Height, depth and light, estimated from the scan', alpha: cue(t, 7.7, 9.4, 0.25) },
-    { title: '100% procedural detail', alpha: cue(t, 10.25, 12.7, 0.3) },
+    { title: 'Procedural detail', alpha: cue(t, 10.25, 12.7, 0.3) },
     { title: 'Sentinel-2C, for comparison', detail: 'The same place within minutes. 10 m per pixel', alpha: cue(t, 13.55, 15.75, 0.3) },
   ],
   wipe(t) {
@@ -400,28 +400,41 @@ const dive = {
   captions: (t) => [{ title: 'The same clouds, from the side', alpha: cue(t, 0.1, 99, 0.3) }],
 }
 
-// Photographs from the Space Station, and the simulation from the same point.
-// Pitch about the camera's right axis. Changing off-nadir alone would move
-// sideways in the photographs that were taken with the camera rolled 90°.
-function tilt(at, angle) {
-  if (angle === 0) return at
-  const axes = pose(at).axes
-  const right = axes.slice(0, 3)
-  const ahead = axes.slice(6).map((v, i) => v * Math.cos(angle) + axes[i + 3] * Math.sin(angle))
-  const [east, up, north] = toLocal(localFrame(at[0], at[1]), ahead)
-  const next = at.slice()
-  next[3] = Math.acos(clamp(-up, -1, 1)) / rad
-  next[4] = Math.atan2(east, north) / rad
-  next[5] = 0
-  const [x, y] = toLocal(pose(next).axes, right)
-  next[5] = Math.atan2(y, x) / rad
-  return next
+// Descend on a circle centered at the first ground hit of the optical axis.
+// The axis runs parallel to the horizon in oblique shots. Near overhead,
+// turn it toward screen horizontal to account for the photograph's roll.
+function tilt(at, progress, compression, axis = 0) {
+  if (progress === 0) return at
+  const [lat, lon, height, nadir, bearing, roll, lens] = at
+  const { eye, axes } = pose([lat, lon, height, nadir, bearing, axis])
+  const forward = axes.slice(6)
+  const along = (R + height) * Math.cos(nadir * rad)
+  const depth = Math.sqrt(along * along - height * (2 * R + height))
+  const range = along - depth
+  // Project the target's radius onto the arc plane. Its component along
+  // the line of sight sets the apparent area of a small patch of ground.
+  // Reduce that area by the chosen fraction without crossing the horizon.
+  const side = (R + height) * Math.sin(nadir * rad) * Math.cos(axis * rad)
+  const end = Math.acos((1 - compression) * depth / Math.hypot(depth, side))
+  const angle = progress * (end - Math.atan2(side, depth))
+  const ahead = forward.map((v, i) => v * Math.cos(angle) + axes[i + 3] * Math.sin(angle))
+  // Keep eye + range * forward invariant, including in the rolled photographs.
+  const next = eye.map((v, i) => v + range * (forward[i] - ahead[i]))
+  const radius = Math.hypot(...next)
+  const y = Math.asin(next[1] / radius) / rad, x = Math.atan2(next[0], next[2]) / rad
+  const [east, up, north] = toLocal(localFrame(y, x), ahead)
+  const result = [y, x, radius - R, Math.acos(clamp(-up, -1, 1)) / rad, Math.atan2(east, north) / rad, 0, lens]
+  // Carry the same rotation axis through the changing local reference frame.
+  const [rightX, rightY] = toLocal(pose(result).axes, axes.slice(0, 3))
+  result[5] = roll - axis + Math.atan2(rightY, rightX) / rad
+  return result
 }
+
+// Photographs from the Space Station, and the simulation from the same point.
 const EDGE = [[0, 0], [0.6, 0], [1.5, 0.5], [2.1, 0.56], [3, 1], [9, 1]]
-function photo(id, seconds) {
+function photo(id, seconds, { compression = 0.23, axis = 0 } = {}) {
   const s = scenes.find((s) => s.id === id)
   const sensor = 36 / s.camera[6] / s.aspect
-  const angle = Math.atan(sensor * 0.085)
   let tex, stops
   // The film shows the central square of the photograph.
   const crop = [(1 - 1 / s.aspect) / 2, 0, 1 / s.aspect, 1]
@@ -432,7 +445,7 @@ function photo(id, seconds) {
     load: async () => (tex ??= film.picture(await bitmap(`references/iss072e${id}.jpg`, Math.round(size * s.aspect)))),
     layers: (t) => [{ image: tex, crop, from: edge(t), to: 1 }, { from: 0, to: edge(t) }],
     async draw(t, f, opts) {
-      const at = tilt(s.camera, angle * smoother(between(t, 3.05, seconds - 0.2)))
+      const at = tilt(s.camera, smoother(between(t, 3.05, seconds - 0.2)), compression, axis)
       await shoot({ scene: s, at, sensor, stops, ...opts })
       // Hold the exposure of the matched photograph throughout the tilt.
       stops ??= earth.stops
@@ -441,7 +454,14 @@ function photo(id, seconds) {
     wipe: (t) => ({ edge: edge(t), left: 'Simulation', right: 'NASA photograph' }),
   }
 }
-const photos = [photo(1000000, 4.6), photo(421839, 4), photo(617674, 4), photo(394498, 4), photo(420661, 4), photo(394484, 4)]
+const photos = [
+  photo(1000000, 4.6, { axis: 30 }),
+  photo(421839, 4, { axis: 30 }),
+  photo(617674, 4),
+  photo(394498, 4, { axis: 90 }),
+  photo(420661, 4, { compression: 0.52 }), // At the target the camera starts just 3.3° above the horizon.
+  photo(394484, 4),
+]
 
 // Low over the Pacific, in the clouds of GOES-18.
 const low = (name, title, seconds, view, travel, sun) => ({

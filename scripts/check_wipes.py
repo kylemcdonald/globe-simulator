@@ -27,25 +27,49 @@ def check_edge(image, path, i):
     assert image[:, -1].mean() < 235, f"Divider returned in {path.name} at frame {i}"
 
 
-def photo(path):
-    start = 3 * 60
+def check_tilt(path, start, reverse=False):
+    samples = []
     for i, count, image in frames(path, start):
-        check_edge(image, path, i)
+        check_edge(image[:, ::-1] if reverse else image, path, i)
         gray = cv2.cvtColor(cv2.resize(image, (540, 540), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
-        if i == start:
-            first = gray
+        if (i - start) % 4 == 0:
+            samples.append(gray)
         if i == count - 12:
             stopped = gray
         if i > count - 12:
             assert cv2.absdiff(stopped, gray).mean() < 1, f"{path.name} still moving at cut"
 
-    # Track landscape features clear of the fixed type and the frame edges.
-    points = cv2.goodFeaturesToTrack(first[90:400, 70:470], 250, 0.01, 5)
-    points += np.array([70, 90], np.float32)
-    end, found, _ = cv2.calcOpticalFlowPyrLK(first, gray, points, None, winSize=(31, 31), maxLevel=4)
-    dx, dy = np.median((end - points)[found.ravel() > 0, 0], axis=0)
-    print(f"{path.name} tilt at 540 px, x {dx:.2f}, y {dy:.2f}")
-    assert abs(dx) < 2 and 35 < dy < 55, f"Expected an upward tilt in {path.name}"
+    # Track through the arc in small steps. Reject paths that don't retrace
+    # in reverse, such as specular highlights sweeping across the water.
+    first = samples[0]
+    mask = np.zeros_like(first)
+    mask[80:455, 65:475] = 255
+    points = cv2.goodFeaturesToTrack(first, 800, 0.002, 6, mask=mask)
+    end = points.copy()
+    valid = np.ones(len(points), dtype=bool)
+    opts = dict(winSize=(21, 21), maxLevel=2)
+    for prev, curr in zip(samples, samples[1:] + [gray]):
+        target, found, _ = cv2.calcOpticalFlowPyrLK(prev, curr, end, None, **opts)
+        back, retraced, _ = cv2.calcOpticalFlowPyrLK(curr, prev, target, None, **opts)
+        valid &= (found.ravel() > 0) & (retraced.ravel() > 0)
+        valid &= np.linalg.norm((back - end)[:, 0], axis=1) < 0.9
+        end = target
+
+    # Near the horizon a single plane cannot fit the entire curved surface.
+    # Use features within the central third to estimate motion at the pivot.
+    center = (first.shape[0] - 1) / 2
+    valid &= np.linalg.norm(points[:, 0] - center, axis=1) < first.shape[0] / 6
+    assert valid.sum() > 25, f"Too few features at the center of {path.name}"
+    plane, inliers = cv2.findHomography(points[valid] - center, end[valid] - center, cv2.RANSAC, 2)
+    assert plane is not None and inliers.sum() > 25, f"Too few stable features in {path.name}"
+    shift = plane[:2, 2]
+    # One direction retains its scale while the other becomes foreshortened.
+    jacobian = plane[:2, :2] - np.outer(shift, plane[2, :2])
+    wide, narrow = np.linalg.svd(jacobian, compute_uv=False)
+    drift = np.linalg.norm(shift)
+    print(f"{path.name} estimated center shift {drift:.2f} px at 540 px, scales {wide:.2f}, {narrow:.2f}")
+    assert drift < 6, f"Center drifted in {path.name}"
+    assert 0.9 < wide < 1.12 and narrow < 0.93, f"Expected foreshortening in {path.name}"
 
 
 def making(path):
@@ -72,5 +96,7 @@ if __name__ == "__main__":
     photos = sorted(folder.glob("*-photo-*.mp4"))
     assert photos, "Missing photograph comparisons"
     for path in photos:
-        photo(path)
-    making(folder / "1-making.mp4")
+        check_tilt(path, 3 * 60)
+    sequence = folder / "1-making.mp4"
+    making(sequence)
+    check_tilt(sequence, round(16.6 * 60), reverse=True)
