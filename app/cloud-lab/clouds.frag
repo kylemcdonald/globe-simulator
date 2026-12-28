@@ -3,7 +3,9 @@ precision highp float;
 precision highp sampler2DArray;
 precision highp sampler3D;
 in vec2 uv;
-out vec4 color;
+layout(location=0) out vec4 color;
+layout(location=1) out vec4 lowerColumn;
+uniform highp sampler2D lowerColumns;
 
 uniform sampler2DArray controls;
 uniform sampler3D field;
@@ -131,15 +133,36 @@ float luminance(vec2 p,float footprint,vec4 state,vec4 layer,vec4 shapes,out flo
         float veil=state.r+transmission*plume+(.011+.019*signal)*thread+.0034*body+.002*small;
         float narrow=state.r+.794*edge+.053*thread+.35*(state.r-.18);
         veil=mix(veil,narrow,focus);
+        float coreLine=smoothstep(.18,.235,state.r)*smoothstep(.43,.62,iceFlow.z)
+                       *(1.-smoothstep(.008,.014,sigma));
+        veil=mix(veil,state.r+.029*signal+.91*edge+.012*thread,coreLine);
         veil+=shapes.y*(lum-state.r);
         lum=mix(lum,max(.135,veil),detail*shapes.z);
         v=mix(v,detail*thread,shapes.z);
+    }
+    // Aligned, translucent water clouds retain the shape of the red band.
+    // Their elongated texture alone is insufficient evidence of ice.
+    float linear=smoothstep(.20,.66,length(axis))*(1.-layer.b)*(1.-smoothstep(.029,.052,sigma))
+                *smoothstep(.165,.255,state.r)*(1.-smoothstep(.47,.68,state.r));
+    linear*=smoothstep(.44,1.02,layer.r*18.)*smoothstep(-.25,.06,skew)
+           *(1.-smoothstep(.31,.74,layer.a));
+    if(linear>.001){
+        float angle=.5*atan(axis.y,axis.x);
+        vec2 along=vec2(cos(angle),sin(angle));
+        float haze=0.;
+        for(int j=-4;j<=4;j++) {
+            float t=float(j)*.25;
+            haze+=(1.-.75*t*t)*swell(vec3((p+t*along)*2.84,19.));
+        }
+        float filaments=mix(state.r,lookup(2,p).a-.036,.62)+.017*haze+1.43*sigma*small;
+        filaments+=sigma*(.75*body+.38*side);
+        lum=mix(lum,filaments,detail*.59*linear);
     }
     return lum;
 }
 
 // Both views use the same optical depth, top altitude, thickness and albedo.
-vec4 cloud(vec2 p,float footprint) {
+vec4 cloud(vec2 p,float footprint,out vec4 lower) {
     vec4 state=lookup(0,p);
     vec4 layer=lookup(1,p);
     float v;
@@ -171,13 +194,50 @@ vec4 cloud(vec2 p,float footprint) {
     float lift=(.38*billow-.16*cover+v*.043)*min(1.8,altitude*.67)*(1.-.65*ice);
     float top=max(.14,altitude+lift);
     float depth=min(top-.04,.08+(.24+thick*thick*1.9)*sqrt(top)*(.36+.64*billow));
+    // A warm B13 return plus B05 in excess of the B04 signal supports
+    // a low cloud seen through ice. The lower height is a marine prior.
+    vec4 bands=lookup(3,p);
+    float mixed=ice*smoothstep(4.2,7.,altitude)*smoothstep(.50,.82,bands.a)
+               *smoothstep(.019,.115,bands.g-.54*bands.r)
+               *(1.-smoothstep(.115,.48,bands.r))*smoothstep(.002,.032,bands.r);
+    lower=vec4(0.);
+    if(mixed>.001) {
+        vec3 pos=vec3(p,3.5);
+        float pile=.72*swell(pos*1.38)+.45*swell(pos.yzx*3.7)+.31*swell(pos.zxy*7.3);
+        float veil=fibers(p,iceFlow.xy,footprint,.30);
+        float upperTau=max(.003,.56*bands.r*(1.+.21*detail*veil));
+        float lowTau=max(0.,tau-upperTau);
+        float variation=clamp(1.+detail*.46*pile,.04,2.97);
+        float lowTop=1.14+.77*billow+.35*detail*pile;
+        lower=vec4(mixed*lowTau*variation,clamp(lowTop,.55,2.96),.41+.39*billow,albedo);
+        tau-=mixed*lowTau;
+        depth=mix(depth,.58+.52*thick,mixed);
+    }
+    // On the tilted view keep thin ice aloft across gaps in the height
+    // retrieval. Crossfade optical depths instead of stretching a thin
+    // cloud from its retrieved top down to the water.
+    if(pass==2){
+        float sheet=ice*(1.-smoothstep(.28,.63,thick))*smoothstep(.003,.023,bands.r);
+        float part=tau*(1.-sheet)*(1.-smoothstep(2.65,5.4,top));
+        float share=lower.x/max(.0001,lower.x+part);
+        float lowTop=clamp(top,.15,3.05);
+        vec2 profile=vec2(lowTop,min(depth,lowTop-.04));
+        lower=vec4(lower.x+part,mix(profile,lower.yz,share),albedo);
+        tau-=part;
+        float high=max(7.6,altitude);
+        top=mix(max(3.22,top),high,sheet);
+        depth=min(top-3.12,mix(depth,.54+.18*billow,sheet));
+    }
     return vec4(tau,top,depth,albedo);
 }
 
 float tone(vec4 c) { return sqrt(.016+c.w*(1.-exp(-c.x))); }
 
 vec3 overhead(vec2 p) {
-    vec4 c=cloud(p,pixelKm);
+    vec4 below;
+    vec4 c=cloud(p,pixelKm,below);
+    // Both columns use the same albedo. Their transmissions multiply.
+    c.x+=below.x;
     float y=tone(c);
     // Bright rims on the sunward side of water clouds.
     vec2 slope=vec2(dFdx(c.y),-dFdy(c.y))/pixelKm;
@@ -194,6 +254,13 @@ vec3 overhead(vec2 p) {
         y+=detail*wave*(1.-smoothstep(.154,.284,y));
     }
     return ocean(y)+vec3(-.049,-.009,.047)*side*detail*smoothstep(.28,.55,y);
+}
+
+// The two height ranges meet at a fixed plane, so a ray needs only
+// one optical texture lookup per step.
+vec4 columnAt(vec2 p,float z) {
+    vec2 coord=p/40.+.5;
+    return z<3.1 ? textureLod(lowerColumns,coord,0.) : textureLod(columns,coord,0.);
 }
 
 // Oblique orthographic view. Integrate the analytical vertical profile over
@@ -213,7 +280,7 @@ vec3 oblique() {
         float z=ceiling-(float(k)+.5)*dz;
         vec2 s=advect(ground-slope*z);
         if(max(abs(s.x),abs(s.y))>19.9) continue;
-        vec4 c=textureLod(columns,s/40.+.5,0.);
+        vec4 c=columnAt(s,z);
         float below=c.y-z;
         if(below<-.5*dz||below>c.z+.5*dz||c.x<.006)continue;
         float w=max(c.z,.04);
@@ -224,18 +291,20 @@ vec3 oblique() {
         float n=noise3(vec3(s*4.,z*5.)).x+.54*noise3(vec3(s*11.,z*9.)).z;
         float density=max(.05,1.+detail*.46*n*sin(depth*3.14159));
         float alpha=1.-exp(-c.x*density*(f.y-f.x)/ct);
-        vec4 oc=textureLod(columns,(s+light.xy*.28)/40.+.5,0.);
+        vec4 oc=columnAt(s+light.xy*.28,z+.28*light.z);
         float shadow=smoothstep(0.,.38,oc.y-z-light.z*.28)*(1.-exp(-oc.x));
         float lighting=(1.-.67*depth)*(1.-.58*shadow);
         rad+=trans*alpha*lighting*c.w;
         trans*=1.-alpha;
         if(trans<.009)break;
     }
-    float shadow=textureLod(columns,advect(ground+light.xy*focusZ/light.z)/40.+.5,0.).x;
+    float lowShadow=columnAt(advect(ground+light.xy*min(focusZ,1.45)/light.z),1.45).x;
+    float shadow=lowShadow+textureLod(columns,advect(ground+light.xy*focusZ/light.z)/40.+.5,0.).x;
     return ocean(sqrt(rad+.016*mix(1.,exp(-.6*shadow),trans)));
 }
 
 void main() {
+    lowerColumn=vec4(0.);
     vec2 p=center+widthKm*(uv-.5);
     if(pass==4) {
         p=(vec2(uv.x,1.-uv.y)-.5)*40.;
@@ -271,7 +340,7 @@ void main() {
         if(channel==10)x=lookup(4,p).a;
         color=vec4(vec3(x),1.);
     } else if(pass==2) {
-        color=cloud((vec2(uv.x,1.-uv.y)-.5)*40.,40./1536.);
+        color=cloud((vec2(uv.x,1.-uv.y)-.5)*40.,40./1536.,lowerColumn);
     } else if(pass==3) {
         color=vec4(oblique(),1.);
     } else {

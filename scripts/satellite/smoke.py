@@ -20,7 +20,7 @@ def loaded(page):
 def run(page, url):
     page.goto(url + "?scene=descent&view=compare")
     loaded(page)
-    assert page.locator("#choices button").count() == 48
+    assert page.locator("#choices button").count() == 51
     assert page.locator("#fallback").is_hidden()
 
     def shot(canvas):
@@ -92,11 +92,11 @@ def run(page, url):
     )
     page.click("#browse")
     page.click("#filter [value=audit]")
-    assert page.locator("#choices button:visible").count() == 6
+    assert page.locator("#choices button:visible").count() == 9
     page.click("#choices [value=gulf1]")
     page.wait_for_function("location.search.includes('scene=gulf1')")
     loaded(page)
-    assert "six new passes" in page.inner_text("#finding")
+    assert "nine new passes" in page.inner_text("#finding")
     page.click("#browse")
     page.click("#filter [value=test]")
     assert page.locator("#choices button:visible").count() == 11

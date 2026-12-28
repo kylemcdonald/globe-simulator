@@ -52,6 +52,9 @@ const names = {
   polynesia4: 'Gap between veils',
   gulf1: 'Overcast cells',
   gulf2: 'High cloud bank',
+  hilo: 'Trade wind rows',
+  hawaii: 'Feathered edges',
+  windward: 'High wisps',
 }
 const parts = { train: 'Training', dev: 'Validation', test: 'Held out', audit: 'New pass' }
 const formsChannel = 11
@@ -335,7 +338,7 @@ function scoreTable() {
   $('finding').textContent =
     (group
       ? subset === 'audit'
-        ? 'Across six new passes near Tahiti and in the Gulf of Alaska'
+        ? 'Across nine new passes near Tahiti, Hawaiʻi and the Gulf of Alaska'
         : 'Across 11 scenes from three regions excluded from training'
       : 'For this ' +
         { test: 'held-out', dev: 'validation', train: 'training', audit: 'new' }[scene.split] +

@@ -69,9 +69,13 @@ export async function renderer(canvas) {
   const layer = texture('columns', 2, gl.TEXTURE_2D, gl.CLAMP_TO_EDGE)
   const size = 1536
   gl.texStorage2D(gl.TEXTURE_2D, 1, volume ? gl.RGBA16F : gl.RGBA8, size, size)
+  const lower = texture('lowerColumns', 5, gl.TEXTURE_2D, gl.CLAMP_TO_EDGE)
+  gl.texStorage2D(gl.TEXTURE_2D, 1, volume ? gl.RGBA16F : gl.RGBA8, size, size)
   const fb = gl.createFramebuffer()
   gl.bindFramebuffer(gl.FRAMEBUFFER, fb)
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, layer, 0)
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, lower, 0)
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1])
   if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE)
     throw Error('Incomplete cloud surface buffer')
   gl.bindFramebuffer(gl.FRAMEBUFFER, null)
@@ -125,7 +129,8 @@ export async function renderer(canvas) {
     const heights = new Uint8Array(bytes, 160 * 160 * 4, 160 * 160 * 4)
     let highest = 0
     for (let i = 0; i < heights.length; i += 4) highest = Math.max(highest, heights[i])
-    gl.uniform1f(loc.ceiling, (highest * 18) / 255 + 1.4)
+    const top = (highest * 18) / 255 + 1.4
+    gl.uniform1f(loc.ceiling, total > 0 ? Math.max(top, 8.1) : top)
     corrected = baked = ''
   }
   function draw({
@@ -159,6 +164,8 @@ export async function renderer(canvas) {
     }
     if (mode === 3 && baked !== [seed, detail].join()) {
       if (!volume) throw Error('The angled view requires EXT_color_buffer_float.')
+      gl.activeTexture(gl.TEXTURE5)
+      gl.bindTexture(gl.TEXTURE_2D, null)
       gl.activeTexture(gl.TEXTURE2)
       gl.bindTexture(gl.TEXTURE_2D, null)
       gl.bindFramebuffer(gl.FRAMEBUFFER, fb)
@@ -167,6 +174,8 @@ export async function renderer(canvas) {
       gl.drawArrays(gl.TRIANGLES, 0, 3)
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
       gl.bindTexture(gl.TEXTURE_2D, layer)
+      gl.activeTexture(gl.TEXTURE5)
+      gl.bindTexture(gl.TEXTURE_2D, lower)
       baked = [seed, detail].join()
     }
     gl.uniform1i(loc.pass, mode)

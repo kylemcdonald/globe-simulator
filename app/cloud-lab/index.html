@@ -38,7 +38,7 @@
         </div>
         <button class="outlined" id="browse" aria-haspopup="dialog">
           <svg viewBox="0 0 20 20"><path d="M3 3h5v5H3zM12 3h5v5h-5zM3 12h5v5H3zM12 12h5v5h-5z" /></svg>
-          Browse 48 scenes
+          Browse 51 scenes
         </button>
       </div>
       <div id="status" role="status">Preparing satellite fields…</div>
@@ -199,12 +199,12 @@
           <section>
             <h2>How close is the match?</h2>
             <p id="finding">
-              Compare the 11 original test scenes and six more passes from two additional regions.
+              Compare the 11 original test scenes and nine more passes from three additional regions.
             </p>
             <div id="scores" hidden>
               <div class="group" role="group" aria-label="Benchmark subset" id="subset">
                 <button value="test" aria-pressed="true">11 test scenes</button>
-                <button value="audit" aria-pressed="false">6 new passes</button>
+                <button value="audit" aria-pressed="false">9 new passes</button>
                 <button value="current" aria-pressed="false">This scene</button>
               </div>
               <table>
@@ -269,8 +269,9 @@
             </p>
             <p>
               WebGL combines four noise fields fitted to small cloud patterns in the training set. A new
-              seed changes those details while keeping the large formations in place. The 3D view
-              estimates cloud bases and density. Neither satellite measures that full vertical profile.
+              seed changes those details while keeping the large formations in place. Where GOES suggests
+              overlap, the renderer estimates low clouds beneath a separate layer of thin ice. Cloud
+              bases and the density within each layer are estimates.
             </p>
             <p>
               Sentinel supplies training statistics and a visual reference. The renderer gets no Sentinel
@@ -302,7 +303,7 @@
         </button>
       </div>
       <div class="group" id="filter" role="group" aria-label="Filter scenes">
-        <button value="all" aria-pressed="true">All 48</button><button value="audit">New 6</button
+        <button value="all" aria-pressed="true">All 51</button><button value="audit">New 9</button
         ><button value="test">Test 11</button><button value="dev">Validation 6</button
         ><button value="train">Training 25</button>
       </div>
