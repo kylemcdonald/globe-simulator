@@ -85,6 +85,17 @@
         <button data-icon="x" aria-label="Close adjustments" id="close"></button>
       </div>
       <div id="position" title="Camera latitude and longitude"></div>
+      <div class="actions" id="view-tools">
+        <button id="copy-view" data-icon="copy" aria-keyshortcuts="J" title="Copy view JSON (J)">
+          Copy view JSON <kbd aria-hidden="true">J</kbd>
+        </button>
+        <button
+          id="download-view"
+          data-icon="download"
+          aria-label="Download view JSON"
+          title="Download view JSON"
+        ></button>
+      </div>
       <select id="places" aria-label="Explore a city">
         <option value="" disabled selected>Explore a city</option>
       </select>
@@ -155,6 +166,15 @@
       aria-label="Show controls"
       hidden
     ></button>
+    <div id="copy-status" class="glass" role="status"></div>
+    <dialog id="view-json" aria-labelledby="view-title">
+      <div class="panel-head">
+        <h2 id="view-title">View JSON</h2>
+        <button id="close-view" data-icon="x" aria-label="Close view JSON"></button>
+      </div>
+      <p>Automatic copying is unavailable. Copy the selected text to share this view.</p>
+      <textarea readonly aria-label="Current view JSON" spellcheck="false"></textarea>
+    </dialog>
     <dialog id="about">
       <div class="panel-head">
         <h2>About Orbital</h2>
@@ -192,6 +212,8 @@
         <dd>D</dd>
         <dt>Satellite picture, volume, detail</dt>
         <dd>G</dd>
+        <dt>Copy view JSON</dt>
+        <dd>J</dd>
         <dt>Hide controls</dt>
         <dd>H</dd>
         <dt>Whole Earth</dt>

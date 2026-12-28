@@ -45,6 +45,7 @@ Open **Adjust → Explore a city** for fourteen independent 420 km views. Direct
 | D | Toggle the absolute RGB difference. Darker areas match more closely |
 | G | Step through the making of the clouds: the satellite picture, the volume at the scale of the satellite, and the full detail |
 | S | Adjust the Sun, clouds, haze, ocean glint, exposure, tilt and roll |
+| J or Adjust → Copy view JSON | Copy the current view for a bug report, even during a flight |
 | Descent: drag, wheel or pinch | Leave the path and explore. Play or the flight time slider returns to it |
 | H or F | Hide the interface or toggle full screen |
 | Adjust → Save render | Export the simulation as a PNG without interface elements or reference imagery |
@@ -54,6 +55,8 @@ The camera is [three-grab-camera](https://github.com/kylemcdonald/three-grab-cam
 Dragging fades the interface out. It returns when the pointer reaches an edge of the screen, when a finger taps, or when the keyboard moves to a control. With reduced motion, views change without a flight.
 
 The settings panel shows the camera subpoint. The center of an oblique photograph can be hundreds of kilometers away. **Exposure** is an offset from the automatic exposure. **Cloud shadows** affects the ground and atmospheric light shafts. Internal cloud shading remains visible.
+
+To report a visual problem, press **J** while it's visible, then paste the JSON with a short description of where to look. The download button beside **Copy view JSON** saves the same information as a file. If the browser blocks clipboard access, the viewer selects the text for manual copying. The report includes the simulated camera pose, field of view, image dimensions, sunlight, exposure, cloud settings, weather source and flight time where applicable.
 
 ## Rendering
 
@@ -182,7 +185,9 @@ Calibration uses contrast-normalized RootSIFT matches, robust homography inlier 
 
 The browser check exercises controls, flights and the fading interface. It fails if more than 2% of a view burns out. It renders each frame at its original aspect ratio. It writes PNGs and `data/checks/comparison.csv` with the absolute difference of mean channel values and the RGB root-mean-square error after area averaging to 32 × 20 pixels. The latter emphasizes large-scale composition. All columns use 8-bit units. The images include features outside the scope of the model such as station hardware and optical effects. Use the comparison slider to inspect spatial mismatches.
 
-`windows.py` renders nine places from the position of Sentinel-2 and compares them with what it saw. It needs the Sentinel windows from [Cloud globe](scripts/satellite/README.md). `scripts/stills.py` renders any view to a file.
+`windows.py` renders nine places from the position of Sentinel-2 and compares them with what it saw. It needs the Sentinel windows from [Cloud globe](scripts/satellite/README.md).
+
+`python scripts/stills.py view.json` replays a copied or downloaded view and saves the simulation as a PNG in `data/checks/stills/`. The script also accepts a list of views. It renders with bundled terrain and waits for satellite data to load. Live terrain tiles, transitions while data arrives and photo comparison overlays can change what you see in the browser.
 
 The zoom check flies from 12,000 km to 6 km over the Atlantic, Indian and Pacific oceans. It fails if new detail appears at once instead of dissolving, or if the view jumps. `--place` limits it to one of them.
 

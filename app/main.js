@@ -115,7 +115,7 @@ const stages = [
   ['volume', { finer: 0 }],
   ['detail', {}],
 ]
-const stage = () => (opts.picture ? 'picture' : opts.finer === 0 ? 'volume' : 'detail')
+const stage = (settings = opts) => (settings.picture ? 'picture' : settings.finer === 0 ? 'volume' : 'detail')
 for (const [key, change] of stages)
   $(key).onclick = () => {
     pauseForInput()
@@ -191,6 +191,8 @@ const degrees = (x, positive, negative) =>
   Math.abs(x).toFixed(2) + '° ' + (x < 0 ? negative : positive)
 const altitude = (km) =>
   km < 1 ? Math.round(km * 1000) + ' m' : km < 20 ? km.toFixed(1) + ' km' : Math.round(km).toLocaleString('en-US') + ' km'
+// Keep the last visible pose. A gesture can already be changing the next frame.
+let displayed
 function draw(output = false) {
   if (!engine) return
   const w = innerWidth,
@@ -212,10 +214,16 @@ function draw(output = false) {
     height = Math.round(h * scale)
   if (canvas.width !== width) canvas.width = width
   if (canvas.height !== height) canvas.height = height
+  const settings = { ...opts, live: !output }
   if (flying) {
     canvas.style.clipPath = ''
-    const view = engine.fly(elapsed / 1000, { ...opts, live: !output, camera: free && camera.at })
-    const at = free ? camera.at : engine.flightCamera(elapsed / 1000)
+    const time = elapsed / 1000
+    const view = engine.fly(time, { ...settings, camera: free && camera.at })
+    const at = free ? camera.at : engine.flightCamera(time)
+    if (!output) displayed = {
+      scene, at: at.slice(), time, flight: free ? 'free' : 'path',
+      settings, size: [width, height], stops: engine.stops,
+    }
     $('position').textContent = degrees(at[0], 'N', 'S') + '   ' + degrees(at[1], 'E', 'W')
     if (view.changing && !output) requestDraw()
     $('height').querySelector('span').textContent =
@@ -237,7 +245,11 @@ function draw(output = false) {
     $('lens').querySelector('span').textContent =
       (camera.moved ? Math.round((36 * Math.max(1, w / h / scene.aspect)) / view.sensor) : scene.lens) + ' mm'
   engine.stream(!playing && !travel && camera.moved ? camera.at : null, view.sensor, requestDraw)
-  const blending = engine.render({ ...scene, sun }, camera.at, { ...opts, ...view, live: !output }, region)
+  const blending = engine.render({ ...scene, sun }, camera.at, { ...settings, ...view }, region)
+  if (!output) displayed = {
+    scene, at: camera.at.slice(), sun, region, ...view,
+    settings, size: [width, height], stops: engine.stops,
+  }
   if (blending && !output) requestDraw()
   $('height').querySelector('span').textContent =
     altitude(camera.at[2])
@@ -491,16 +503,88 @@ $('restore').onclick = () => {
   opts = {}
   reset()
 }
+const fileName = (s) => 'orbital-' + (s.city || s.thumb || s.id || 'earth')
+function download(blob, name) {
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000)
+}
 $('save').onclick = () => {
   draw(true)
+  const name = fileName(scene) + '.png'
   canvas.toBlob((blob) => {
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
-    a.download = 'orbital-' + (scene.city || scene.thumb || scene.id || 'earth') + '.png'
-    a.click()
-    setTimeout(() => URL.revokeObjectURL(a.href), 10000)
+    download(blob, name)
     requestDraw()
   })
+}
+function viewJSON() {
+  const { scene: s, at, settings, flight, time, size, stops, region } = displayed
+  const [latitudeDeg, longitudeDeg, altitudeKm, offNadirDeg, bearingDeg, rollDeg, lensMm] = at
+  const [lat, lon] = flight ? engine.flightSun(time) : displayed.sun
+  const sensor = flight ? engine.across(size[0] / size[1]) : displayed.sensor
+  const { mapOrigin, ...data } = engine.describe()
+  const options = { sensor, offset: displayed.offset ?? 0, stops, mapOrigin }
+  for (const [key, , , , , base] of controls) {
+    if (!['moment', 'sun', 'tilt', 'roll'].includes(key)) options[key] = settings[key] ?? base
+  }
+  const mode = stage(settings)
+  Object.assign(options, stages.find(([key]) => key === mode)[1])
+  return JSON.stringify({
+    name: fileName(s),
+    title: s.title,
+    id: s.id,
+    city: s.city,
+    utc: s.utc,
+    camera: { latitudeDeg, longitudeDeg, altitudeKm, offNadirDeg, bearingDeg, rollDeg, lensMm },
+    horizontalFovDeg: 2 * Math.atan(sensor / 2) * 180 / Math.PI,
+    size,
+    flight,
+    time,
+    sun: { latitudeDeg: lat, longitudeDeg: lon + (settings.sun ?? 0) },
+    sunOffsetDeg: settings.sun ?? 0,
+    stage: mode,
+    options,
+    data: { region, ...data },
+    comparison: $('comparison').hidden ? undefined : {
+      difference: $('viewer').classList.contains('diff'),
+      divider: Number($('wipe').value) / 1000,
+    },
+  }, null, 2)
+}
+let copyTimer
+async function copyView() {
+  if (!displayed) return
+  clearTimeout(copyTimer)
+  $('copy-status').textContent = ''
+  const text = viewJSON()
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    // Local HTTP often has no Clipboard API. Keep the text selected if copy is blocked.
+    const dialog = $('view-json')
+    const field = dialog.querySelector('textarea')
+    field.value = text
+    dialog.showModal()
+    field.focus()
+    field.select()
+    field.setSelectionRange(0, text.length, 'backward')
+    field.scrollTop = 0
+    try {
+      if (!document.execCommand('copy')) return
+    } catch {
+      return
+    }
+    dialog.close()
+  }
+  $('copy-status').textContent = 'View JSON copied'
+  copyTimer = setTimeout(() => { $('copy-status').textContent = '' }, 2000)
+}
+$('close-view').onclick = () => $('view-json').close()
+$('copy-view').onclick = copyView
+$('download-view').onclick = () => {
+  if (displayed) download(new Blob([viewJSON()], { type: 'application/json' }), fileName(displayed.scene) + '.json')
 }
 $('full').hidden = !document.fullscreenEnabled
 $('full').onclick = () =>
@@ -518,6 +602,7 @@ document.addEventListener('keydown', (e) => {
     e.ctrlKey ||
     e.altKey ||
     $('about').open ||
+    $('view-json').open ||
     (e.target.tagName === 'SELECT' && e.key !== 'Escape')
   )
     return
@@ -549,6 +634,7 @@ document.addEventListener('keydown', (e) => {
     },
     c: () => $('compare').click(),
     s: () => $('adjust').click(),
+    j: () => { if (!e.repeat) copyView() },
     h: () => clean($('show').hidden),
     f: () => $('full').click(),
     g: () => {

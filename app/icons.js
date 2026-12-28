@@ -19,6 +19,7 @@ const paths = {
   x: '<path d="M5 5l14 14M5 19 19 5"/>',
   eye: '<path d="M2 12C8 2 16 2 22 12 16 22 8 22 2 12Z"/><circle cx="12" cy="12" r="3"/>',
   reset: '<path d="M4 11a8 8 0 1 1 2 7M4 4v7h6"/>',
+  copy: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/>',
   download: '<path d="M12 2v13m-5-5 5 5 5-5m-14 6v4h18v-4"/>',
   lens: '<circle cx="12" cy="12" r="9.5"/><path d="m14 3 5 9M9 4l-5 9m0 4h11m5-9H9m11 5-5 8m-5 0-5-9"/>',
   altitude: '<path d="M3 19h18M5 15l7-11 7 11-7-3-7 3Z"/>',

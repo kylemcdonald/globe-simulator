@@ -937,7 +937,7 @@ void main(){
     const cam = opts.camera
     let world = landing
     if (cam) {
-      world = settle(cam)
+      world = settle(cam, opts.mapOrigin)
       if (world !== landing) view.sun = toLocal(world, spread(view.sun))
       Object.assign(view, localView(cam, world), { height: cam[2] })
     }
@@ -1005,7 +1005,9 @@ void main(){
   // Keep the origin of the maps near the point in view. It moves in long steps, so
   // small motions reuse the clouds already drawn.
   let anchor
-  function settle(cam) {
+  function settle(cam, mapOrigin) {
+    // A saved view can start with the map origin retained from a previous pan.
+    if (mapOrigin) return frame(...mapOrigin)
     const p = footprint(cam)
     const eye = unit(cam[0], cam[1])
     const target = unit(p.lat / rad, p.lon / rad)
@@ -1022,9 +1024,22 @@ void main(){
       return landing
     }
     const limit = cam[2] > 3000 ? 1400 : cam[2] < 60 ? 600 : 2200
-    if (!anchor || !fits(anchor.spot) || dot(spot, anchor.spot) < Math.cos(limit / R))
-      anchor = { spot, world: spot === eye ? frame(cam[0], cam[1]) : frame(p.lat / rad, p.lon / rad) }
+    if (!anchor || !fits(anchor.spot) || dot(spot, anchor.spot) < Math.cos(limit / R)) {
+      const origin = spot === eye ? [cam[0], cam[1]] : [p.lat / rad, p.lon / rad]
+      anchor = { spot, origin, world: frame(...origin) }
+    }
     return anchor.world
+  }
+  function describe() {
+    return {
+      mapOrigin: state.world === landing ? undefined : anchor?.origin,
+      weatherUTC: new Date(active * 3600000).toISOString(),
+      satellite: sky.current?.info.satellite,
+      scan: sky.current?.key,
+      scanLoading: sky.busy(),
+      terrainTiles: maps.localMap ? loaded?.key : undefined,
+      lowMemory,
+    }
   }
   function render(s, cam, opts = {}, region = regionAt(s, cam)) {
     useWeather(hourOf(s.utc ?? descent.utc), opts, s.id)
@@ -1048,7 +1063,7 @@ void main(){
     }
     const aspect = w / h
     const sensor = opts.sensor ?? (36 / cam[6]) * Math.max(1, aspect / s.aspect)
-    const world = settle(cam)
+    const world = settle(cam, opts.mapOrigin)
     const windowOf = (image) => (streamed && image ? [image.x, image.y, image.tiles, image.size] : [0, 0, 0, 0])
     let detail = 0,
       arriving = false
@@ -1094,5 +1109,5 @@ void main(){
       await sky.settled()
     }
   }
-  return { gl, complete, flightSun, get stops() { return stops }, render, fly, flightCamera, probe, across, prepare, regionAt, stream, forget, software, sky }
+  return { gl, complete, describe, flightSun, get stops() { return stops }, render, fly, flightCamera, probe, across, prepare, regionAt, stream, forget, software, sky }
 }

@@ -1,6 +1,6 @@
 """Render stills of any view with the app's own renderer, for the checks and for a quick look.
 
-Each view is a dict: name, camera, and optionally utc, sun, size and renderer options.
+Accepts a single view copied from the simulator with J, or a list of views.
 """
 
 import argparse
@@ -23,20 +23,28 @@ from serve import Handler, Server  # noqa: E402
 
 BODY = """
 const { scenes, descent } = await import('./scenes.js')
+const { places } = await import('./places.js')
 const { createRenderer } = await import('./renderer.js')
 const canvas = document.createElement('canvas')
 const engine = await createRenderer(canvas)
 window.scenes = [...scenes, descent]
-window.shot = async ({ camera, id, utc, sun, size = [1200, 1200], options = {}, time = 0 }) => {
-  const own = window.scenes.find((s) => id !== undefined && s.id === id) || {}
+window.shot = async ({ camera, id, city, flight, utc, sun, size = [1200, 1200], options = {}, time = 0 }) => {
+  const own = places.find((p) => p.city === city) || window.scenes.find((s) => s.id === id) || {}
+  if (camera && !Array.isArray(camera)) {
+    const { latitudeDeg, longitudeDeg, altitudeKm, offNadirDeg, bearingDeg, rollDeg, lensMm } = camera
+    camera = [latitudeDeg, longitudeDeg, altitudeKm, offNadirDeg, bearingDeg, rollDeg, lensMm]
+  }
+  if (sun && !Array.isArray(sun)) sun = [sun.latitudeDeg, sun.longitudeDeg]
   const s = { aspect: size[0] / size[1], ...own, utc: utc || own.utc, sun: sun || own.sun }
   const cam = camera || own.camera
   ;[canvas.width, canvas.height] = size
-  const region = engine.regionAt(s, cam)
-  await engine.prepare(s, region)
+  const region = flight ? undefined : engine.regionAt(s, cam)
+  await engine.prepare(flight ? descent : s, region)
   const opts = { now: 1e6, time, ...options }
   const start = performance.now()
-  await engine.complete(() => engine.render(s, cam, opts, region))
+  await engine.complete(() => flight
+    ? engine.fly(time, { ...opts, camera: flight === 'free' && cam })
+    : engine.render(s, cam, opts, region))
   const blob = await new Promise((done) => canvas.toBlob(done, 'image/png'))
   const bytes = new Uint8Array(await blob.arrayBuffer())
   let text = ''
@@ -57,9 +65,9 @@ def serve(body, kind, route):
 
 
 @contextmanager
-def stage(browser=None, edits=()):
+def stage(browser=None, edits=(), bind="127.0.0.1"):
     """A function that renders one view and returns BGR pixels."""
-    server = Server(("127.0.0.1", 0), partial(Quiet, directory=str(ROOT / "app")))
+    server = Server((bind, 0), partial(Quiet, directory=str(ROOT / "app")))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with sync_playwright() as pw:
         if not browser:
@@ -105,14 +113,19 @@ def stage(browser=None, edits=()):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("views", help="JSON list of views, or a file that holds one")
+    p.add_argument("views", help="JSON view, list of views, or path to a JSON file")
     p.add_argument("--out", type=Path, default=Path("data/checks/stills"))
     p.add_argument("--browser")
+    p.add_argument("--bind", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1")
     args = p.parse_args()
-    text = args.views if args.views.lstrip().startswith("[") else Path(args.views).read_text()
+    text = args.views if args.views.lstrip().startswith(("[", "{")) else Path(args.views).read_text()
+    views = json.loads(text)
+    if isinstance(views, dict):
+        views = [views]
     args.out.mkdir(parents=True, exist_ok=True)
-    with stage(args.browser) as shot:
-        for view in json.loads(text):
+    with stage(args.browser, bind=args.bind) as shot:
+        for view in views:
             image = shot(**view)
-            cv2.imwrite(str(args.out / (view["name"] + ".png")), image)
-            print(view["name"], f"{shot.ms:.0f} ms, {shot.stops:.2f} stops")
+            name = Path(view["name"]).name
+            cv2.imwrite(str(args.out / (name + ".png")), image)
+            print(name, f"{shot.ms:.0f} ms, {shot.stops:.2f} stops")

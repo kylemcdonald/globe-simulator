@@ -3,6 +3,7 @@
 import argparse
 import base64
 import csv
+import json
 import math
 from pathlib import Path
 
@@ -12,6 +13,24 @@ from playwright.sync_api import sync_playwright
 
 OUT = Path("data/checks")
 OUT.mkdir(parents=True, exist_ok=True)
+
+
+def copy_view(page, button=False):
+    """Exercise both entry points without accessing the system clipboard."""
+    page.evaluate("""() => {
+        window.copiedView = null
+        Object.defineProperty(navigator, 'clipboard', {configurable: true,
+            value: {writeText: async text => { window.copiedView = text }}})
+    }""")
+    try:
+        if button:
+            page.click("#copy-view")
+        else:
+            page.keyboard.press("j")
+        page.wait_for_selector("#copy-status:not(:empty)")
+        return json.loads(page.evaluate("window.copiedView"))
+    finally:
+        page.evaluate("delete navigator.clipboard")
 
 
 def interactions(page):
@@ -45,6 +64,9 @@ def interactions(page):
     page.click("#adjust")
     page.locator("#clouds").fill("0")
     page.locator("#clouds").dispatch_event("input")
+    view = copy_view(page, button=True)
+    assert view["id"] == 617674 and view["options"]["clouds"] == 0
+    assert view["size"] == initial and view["camera"]["altitudeKm"] == 420.4
     page.click("#restore")
     assert page.locator("#clouds").input_value() == "1"
     page.keyboard.press("Escape")
@@ -112,10 +134,14 @@ def descent(page):
     here = page.evaluate(km)
     page.mouse.wheel(0, -600)
     page.wait_for_function(f"{km} < {here}")
+    assert copy_view(page)["flight"] == "free"
     page.click("#adjust")
     page.locator("#moment").evaluate("e => {e.value = e.max; e.dispatchEvent(new Event('input'))}")
     page.keyboard.press("Escape")
     page.wait_for_function("document.querySelector('#height').innerText.trim() === '8 m'")
+    view = copy_view(page)
+    assert view["flight"] == "path" and view["time"] == 25.98
+    assert abs(view["camera"]["altitudeKm"] - 0.008) < 1e-6
     before = page.locator("canvas").screenshot()
     page.mouse.down()
     page.mouse.move(420, 280, steps=4)
