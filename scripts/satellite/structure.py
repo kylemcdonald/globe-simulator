@@ -4,7 +4,9 @@ import argparse
 import json
 import subprocess
 import sys
+from base64 import b64decode
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import cv2
 import numpy as np
@@ -34,13 +36,7 @@ RENDER = """async pixels=>{
     camera.seed=seed
     paint()
     if (window.statusNow.missing || c.getContext('webgl2').getError()) throw Error('Incomplete globe render')
-    c.toBlob(blob=>{
-      const a=document.createElement('a')
-      a.href=URL.createObjectURL(blob)
-      a.download='render.png'
-      a.click()
-      setTimeout(()=>URL.revokeObjectURL(a.href),5000)
-    })
+    return c.toDataURL('image/png').split(',')[1]
   }
 }"""
 
@@ -91,10 +87,14 @@ def render(args, p, sites, old, *, measure=inspect, seeds=SEEDS, pixels=PIXELS):
         page.wait_for_function("!window.statusNow.busy")
         page.wait_for_timeout(350)
         samples = []
-        for seed in seeds:
-            with page.expect_download() as dl:
-                page.evaluate("seed=>savePass(seed)", seed)
-            samples.append(measure(dl.value.path()))
+        # Reuse a single frame on disk. This avoids a batch of automatic
+        # browser downloads, which Chromium can cancel partway through.
+        with TemporaryDirectory() as staging:
+            path = Path(staging) / "pass.png"
+            for seed in seeds:
+                encoded = page.evaluate("seed=>savePass(seed)", seed)
+                path.write_bytes(b64decode(encoded, validate=True))
+                samples.append(measure(path))
         rows.append(samples)
     browser.close()
     return np.stack(rows)
