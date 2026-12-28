@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from capture import HELD_OUT, LIGHTS, OUT, capture, instrument, stage, view
-from evaluate import measure
+from evaluate import by_altitude, measure
 
 BASELINE = "6ed7eff"
 SIDE = 512
@@ -153,6 +153,11 @@ def report(out):
         total += count
         table.append(
             f'<tr id="{place}"><td>{labels[place]}</td><td>{old:.5f}</td>'
+            f"<td>{new:.5f}</td><td>{1 - new / old:.1%}</td></tr>"
+        )
+    for label, count, old, new in by_altitude():
+        table.append(
+            f"<tr><td>{label}</td><td>{old:.5f}</td>"
             f"<td>{new:.5f}</td><td>{1 - new / old:.1%}</td></tr>"
         )
     template = Path(__file__).with_name("index.html").read_text()

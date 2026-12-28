@@ -25,13 +25,26 @@ def measure(name, base=OUT / "raw", shader=OUT / "shader"):
     return len(err), before, after
 
 
+def by_altitude(base=OUT / "raw", shader=OUT / "shader"):
+    # Orbital views see the same patch with far fewer pixels. Report them
+    # separately so the large close-ups cannot conceal a regression.
+    groups = {"8–32 km": [], "1,200–1,450 km": []}
+    for name in HELD_OUT:
+        for config, err in zip(LIGHTS, errors(name, base, shader), strict=True):
+            groups["8–32 km" if config[3] <= 32 else "1,200–1,450 km"].append(err)
+    for label, samples in groups.items():
+        err = np.concatenate(samples)
+        yield label, len(err), *err.mean(0, dtype=np.float64)
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--reference", type=Path, default=OUT / "raw")
     p.add_argument("--shader", type=Path, default=OUT / "shader")
     args = p.parse_args()
-    for name in HELD_OUT:
-        count, before, after = measure(name, args.reference, args.shader)
+    results = [(name, *measure(name, args.reference, args.shader)) for name in HELD_OUT]
+    results.extend(by_altitude(args.reference, args.shader))
+    for name, count, before, after in results:
         print(
             f"{name} {count:,} rays, MAE {before:.5f} -> {after:.5f} ({1 - after / before:.1%} reduction)"
         )

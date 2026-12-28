@@ -100,12 +100,13 @@
       <p>The test covers <!--count--> cloud pixels in total, with eight views at each of three locations excluded from training. Both browser renders use the revised cloud shape. The error is the mean absolute difference from the path trace in green radiance divided by incoming sunlight.</p>
     </div>
     <table>
-      <thead><tr><th>Location</th><th>Analytic</th><th>Network</th><th>Reduction</th></tr></thead>
+      <thead><tr><th>Test group</th><th>Analytic</th><th>Network</th><th>Reduction</th></tr></thead>
       <tbody>
         <!--results-->
       </tbody>
     </table>
   </div>
+  <p>The last two rows regroup those same pixels by altitude. The six closer views carry most of the weight in each location. The two orbital views each cover the patch with just 40 × 40 pixels.</p>
   <p class="small">The reference images use 8,192 paths per pixel. The table uses 1,024 paths per pixel. Each path trace samples a 24.576 km square of simulated liquid cloud with diffuse sky and sea light. High ice, haze and the film response appear only in the color views.</p>
   <section id="shore" class="coast" hidden>
     <h2>The last four seconds above the water</h2>

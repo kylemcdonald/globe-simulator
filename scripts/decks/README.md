@@ -44,6 +44,12 @@ of the exported shader including its blend, against the simulated reference.
 | International Date Line | 0.02505 | 0.01123 |
 | North Pacific | 0.02404 | 0.01144 |
 
+The 8–32 km views contain 1,179,648 evaluated rays, with a 52.4% reduction
+in mean absolute error. The two orbital cameras at 1,200 and 1,450 km each
+cover the same patch with 40 × 40 pixels per location. These 9,600 rays
+show a smaller 17.3% reduction. This test measures lighting within the
+simulated cloud field. It cannot verify agreement with real satellite pixels.
+
 ## Visual comparisons
 
 After the evaluation above, run the following from a checkout with commit
