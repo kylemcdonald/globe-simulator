@@ -32,6 +32,24 @@ STAGE = FOLDER / "staging"
 PUBLIC = FOLDER / "public" / "passes"
 
 
+def register(passes):
+    """Geometry and forecast displacement in the local east/north plane.
+
+    The observations are still sampled at their original coordinates. Only
+    the simulation uses these offsets. Average the 925 hPa wind over a small
+    neighborhood because one camera covers several forecast cells.
+    """
+    with np.load("data/gfs/2025031018-002.npz") as gfs:
+        wind = np.stack([gfs["u925"], gfs["v925"]]).astype("f")
+    for site in passes:
+        az, zenith = np.radians([site.pop("view"), site.pop("zenith")])
+        slope = np.tan(zenith) * np.array([np.sin(az), np.cos(az)])
+        y, x = int((90 - site["lat"]) * 8), int((site["lon"] + 180) * 8)
+        # km of displacement between full disks (ten minutes).
+        drift = 0.6 * wind[:, y - 1 : y + 2, x - 1 : x + 2].mean(axis=(1, 2))
+        site["registration"] = np.r_[slope, drift].round(6).tolist()
+
+
 def window(args):
     key, label, tile, col, row = args
     folder, meta = prepare(
@@ -105,7 +123,10 @@ def window(args):
         key=key,
         label=label,
         width=SIDE * SPACING / 1000,
-        **{k: meta[k] for k in ("scene", "lat", "lon", "utc", "goes", "lag")},
+        **{
+            k: meta[k]
+            for k in ("scene", "lat", "lon", "utc", "goes", "lag", "view", "zenith")
+        },
     )
 
 
@@ -115,6 +136,7 @@ if __name__ == "__main__":
     PUBLIC.mkdir(exist_ok=True, parents=True)
     with ThreadPoolExecutor(4) as pool:
         result = list(pool.map(window, PASSES))
+    register(result)
     check_gps(list(PUBLIC.glob("*.webp")))
     out = STAGE / "index.json"
     out.write_text(json.dumps(result, indent=2))

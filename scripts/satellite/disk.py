@@ -398,6 +398,78 @@ def layer_tiles():
         )
 
 
+def visible_orientation(red):
+    """Undirected axis of narrow features in the native visible image.
+
+    Remove the broad brightness ramp across the cloud edge before measuring
+    the structure tensor. Averaging double angles avoids a discontinuity at
+    180 degrees. Magnitude represents confidence in one shared direction.
+    """
+    ribs = blur(red, 0.76) - blur(red, 2.4)
+    dx = cv2.Sobel(ribs, cv2.CV_32F, 1, 0, scale=0.125)
+    dy = cv2.Sobel(ribs, cv2.CV_32F, 0, 1, scale=0.125)
+
+    def pool(a):
+        small = cv2.resize(a, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
+        return blur(small, 0.88)
+
+    # A strand runs perpendicular to its brightness gradient. With red
+    # in byte units this floor suppresses arbitrary directions over water.
+    power = pool(dx * dx + dy * dy) + 0.38
+    return pool(dy * dy - dx * dx) / power, pool(-2 * dx * dy) / power
+
+
+def layer_heights(height, cirrus, phase):
+    """Estimate separate cloud tops in km with soft spatial support."""
+    # HT is one top per pixel. The visible surface under a thin veil
+    # may be missing or contaminated by the other layer. Use neighboring
+    # compatible heights, reverting to a prior where both are hidden.
+    valid = np.isfinite(height) & (height > 0.15)
+    h = np.where(valid, height, 0)
+    low = valid * smooth(5.0, 3.2, h) * smooth(0.11, 0.025, cirrus)
+    high = (
+        valid
+        * smooth(5.4, 8.8, h)
+        * np.maximum(smooth(0.018, 0.14, cirrus), smooth(1.5, 3.0, phase))
+    )
+
+    def estimate(w, default):
+        weights = w.astype("f")
+
+        def local(a):
+            return blur(a, 1.25) + 0.68 * blur(a, 5)
+
+        return (local(weights * h) + 0.074 * default) / (local(weights) + 0.074)
+
+    return estimate(low, 1.42), estimate(high, 10.5)
+
+
+def profile_tiles():
+    """Add cloud heights and strand orientation at the 2 km tile level."""
+    src = np.load(OUT / "native.npy", mmap_mode="r")
+    ice = np.nan_to_num(scan("B04"))
+    ice = np.sqrt(np.maximum(ice - 0.001, 0) / 0.60)
+    low, high = layer_heights(scan("HT") * 0.001, ice, np.nan_to_num(scan("Phase")))
+    profiles = np.empty((*low.shape, 4), dtype=np.uint8)
+    profiles[:, :, :2] = pack(low / 5, high / 18)
+    # Process horizontal strips with enough real neighbors for both
+    # Gaussian filters. Generate tile gutters only after assembling the maps.
+    for start in range(0, len(low), TILE):
+        a, b = max(0, start - 10), min(len(low), start + TILE + 10)
+        red = src[4 * a : 4 * b, :, 0].astype("f")
+        x, y = visible_orientation(red)
+        profiles[start : start + TILE, :, 2:] = pack(0.5 + 0.5 * x, 0.5 + 0.5 * y)[
+            start - a : start - a + TILE
+        ]
+    with ThreadPoolExecutor(4) as pool:
+        list(
+            pool.map(
+                lambda xy: write_tile(profiles, "profile", *xy),
+                [(x, y) for y in range(8) for x in range(8)],
+            )
+        )
+
+
 def write_tile(img, level, i, j):
     span = np.arange(-BORDER, TILE + BORDER)
     r = (span + j * TILE).clip(0, len(img) - 1)
@@ -439,7 +511,7 @@ if __name__ == "__main__":
     p.add_argument(
         "--layers-only",
         action="store_true",
-        help="Regenerate the 2 km layer tiles from the existing scans",
+        help="Regenerate the layer and profile tiles from the scans and native.npy",
     )
     args = p.parse_args()
     cv2.setNumThreads(3)
@@ -448,6 +520,7 @@ if __name__ == "__main__":
     if args.layers_only:
         download_cirrus()
         layer_tiles()
+        profile_tiles()
         sys.exit(0)
     if not args.pyramid_only:
         download()
@@ -456,4 +529,5 @@ if __name__ == "__main__":
         build(gfs)
     download_cirrus()
     layer_tiles()
+    profile_tiles()
     pyramid()
