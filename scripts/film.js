@@ -419,7 +419,7 @@ const lows = [
   low('sea', 'From the water', 3.4, [-9.6, -151.2, 0.008, 94, 60, 0, 24], 0.02, day),
 ]
 
-// Everywhere else, the weather analysis decides which clouds grow.
+// Away from the high-resolution scans, GridSat and GFS guide the clouds together.
 const city = (key) => places.find((p) => p.city === key)
 function stop(name, title, detail, seconds, { scene, hour, at, sun, sensor }, travel, closer = 0) {
   const base = at ?? scene.camera

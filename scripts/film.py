@@ -14,7 +14,7 @@ import os
 import subprocess
 import threading
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
@@ -88,6 +88,9 @@ class Studio(Handler):
             super().do_GET()
 
     def do_POST(self):
+        if self.client_address[0] != "127.0.0.1" or self.path != "/frame":
+            self.send_error(403)
+            return
         frame = memoryview(bytearray(int(self.headers["Content-Length"])))
         at = 0
         while at < len(frame):
@@ -125,7 +128,8 @@ def publish(master, out, crf):
 
 def join(paths, out):
     """Every shot starts on a key frame, so the encoded streams join without another pass."""
-    listing = OUT / "tmp/shots.txt"
+    listing = out.parent / "tmp/shots.txt"
+    listing.parent.mkdir(exist_ok=True)
     listing.write_text("".join(f"file '{p.resolve()}'\n" for p in paths))
     subprocess.run(
         ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing)]
@@ -137,7 +141,7 @@ def join(paths, out):
 @contextmanager
 def studio(args):
     """A page that is ready to render frames."""
-    server = Server(("127.0.0.1", 0), partial(Studio, directory=str(ROOT / "app")))
+    server = Server((args.bind, 0), partial(Studio, directory=str(ROOT / "app")))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}/film.html?size={args.size}&samples={args.samples}"
     with sync_playwright() as pw:
@@ -194,8 +198,10 @@ def main():
     p.add_argument("--jobs", type=int, default=4, help="shots to render at the same time")
     p.add_argument("--crf", type=float, default=16)
     p.add_argument("--browser", help="path to the Chromium executable")
+    p.add_argument("--out", type=Path, default=OUT, help="directory for the shots and finished film")
+    p.add_argument("--bind", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1", help="studio listen address")
     args = p.parse_args()
-    folder = OUT / f"shots-{args.size}-{args.samples}"
+    folder = args.out / f"shots-{args.size}-{args.samples}"
     folder.mkdir(parents=True, exist_ok=True)
     with studio(args) as page:
         shots = page.evaluate("shots")
@@ -207,10 +213,10 @@ def main():
     work.sort(key=lambda w: -w[1]["frames"])
     with ProcessPoolExecutor(args.jobs, mp_context=multiprocessing.get_context("spawn")) as pool:
         jobs = [pool.submit(render, args, i, s, paths[i]) for i, s in work]
-        for job in jobs:
+        for job in as_completed(jobs):
             print(job.result(), flush=True)
     frames = sum(s["frames"] for s in shots)
-    out = OUT / f"orbital-{args.size}.mp4"
+    out = args.out / f"orbital-{args.size}.mp4"
     join([p.with_suffix(".mp4") for p in paths], out)
     print(f"{frames} frames, {frames / 60:.2f} s: {out}")
     if os.environ.get("AGENT_FILES_URL"):
