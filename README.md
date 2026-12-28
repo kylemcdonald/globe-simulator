@@ -2,6 +2,8 @@
 
 An interactive WebGL 2 Earth with thirteen ISS Expedition 72 camera studies. The first view shows the whole planet. The camera flies from view to view, by hand or as an automatic tour that loops. The last view, **Descent**, is a 26-second flight from 487 km to 8 m above the central Pacific. One renderer draws the same Earth, air and weather in every view.
 
+**[Open the live version](https://kylemcdonald.github.io/globe-simulator/)** in a browser with WebGL 2. GitHub Pages serves `app/` as is. Cloud globe and Cloud lab only run locally because their satellite data takes about 2.4 GB, more than Pages allows.
+
 ## Run
 
 Use Python 3.9 or newer.
