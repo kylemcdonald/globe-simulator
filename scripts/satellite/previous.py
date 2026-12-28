@@ -7,14 +7,14 @@ import sys
 from pathlib import Path
 
 from download import ROOT, sites
-from evaluate import HARNESS
+from evaluate import HARNESS, save_frame
 from pack import check_gps
 from playwright.sync_api import sync_playwright
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 from check import browser_options, launch
 
-BASELINE = "9da517f59f01b87fdce3bae4722dc4f85935223a"
+BASELINE = "a91d528ab35b41d57e9dbc623125b58432f399f7"
 
 
 def install(args):
@@ -58,9 +58,7 @@ def install(args):
             for key, path in pending:
                 page.evaluate("k=>loadWeather(k)", key)
                 page.evaluate("measure({detail:1})")
-                with page.expect_download() as download:
-                    page.evaluate("snapshot()")
-                download.value.save_as(path)
+                save_frame(page, path)
                 print("Baseline", key, flush=True)
             browser.close()
     check_gps(copies)

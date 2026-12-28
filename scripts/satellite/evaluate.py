@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from base64 import b64decode
 from pathlib import Path
 
 import cv2
@@ -33,6 +34,7 @@ async () => {
     const src=await fetch('./samples/'+key+'.bin')
     engine.set(meta,await src.arrayBuffer())
   }
+  window.snapshotData=()=>gl.canvas.toDataURL('image/png').split(',')[1]
   window.snapshot=()=>gl.canvas.toBlob(blob=>{
     const link=document.createElement('a')
     link.href=URL.createObjectURL(blob)
@@ -131,6 +133,18 @@ def summary(results):
     }
 
 
+def save_frame(page, path):
+    with page.expect_download() as download:
+        page.evaluate("snapshot()")
+    # Chromium sometimes cancels a download late in a large batch. Retrieve
+    # the same framebuffer directly in that case, without drawing again.
+    if download.value.failure() == "canceled":
+        encoded = page.evaluate("snapshotData()")
+        path.write_bytes(b64decode(encoded, validate=True))
+    else:
+        download.value.save_as(path)
+
+
 def evaluate(args):
     flags = ["--enable-unsafe-swiftshader"]
     if args.vulkan:
@@ -172,10 +186,8 @@ def evaluate(args):
             if args.images:
                 # 'simulated' is last. Export exactly the evaluated RGBA buffer.
                 assert list(CONFIGS)[-1] == "simulated"
-                with page.expect_download() as download:
-                    page.evaluate("snapshot()")
                 path = staging / (key + "-simulation.png")
-                download.value.save_as(path)
+                save_frame(page, path)
                 images.append(path)
             print(
                 key, np.round(list(results[key]["simulated"].values()), 3), flush=True
