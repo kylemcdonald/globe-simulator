@@ -16,6 +16,9 @@ uniform float pixel, generation;
 uniform vec3 slots[32];
 uniform int mode,isolate;
 uniform float lag;
+// Horizontal displacement per km of height for the reference camera,
+// followed by low-level displacement over the scan interval, east/north.
+uniform vec4 registration;
 uniform vec2 shift;
 const float PI=3.14159265359;
 const float R=6371.;
@@ -44,7 +47,7 @@ float ready(ivec2 cell,int start) {
     return all(equal(ivec2(meta.xy),cell))?meta.z:0.;
 }
 vec4 finer(vec2 uv,vec4 old,int count,int start,float weight) {
-    int base=start==32 ? 0 : start;
+    int base=start>=32 ? 0 : start;
     vec2 p=uv*float(count);
     ivec2 cell=ivec2(floor(p));
     int id=base+4*(cell.y&3)+(cell.x&3);
@@ -105,6 +108,16 @@ vec4 strata(vec2 uv) {
     return finer(uv,vec4(0.,0.,128./255.,128./255.),8,32,1.);
 }
 
+vec4 profileAt(vec2 uv) {
+    vec4 a=finer(uv,vec4(.28,.58,.5,.5),8,48,1.);
+    return vec4(a.r*5.,a.g*18.,2.*a.ba-1.);
+}
+
+vec2 layerUV(vec3 n,float height,vec2 drift) {
+    vec2 offset=registration.xy*height-lag*drift;
+    return goes(n+(n*height+axes[0]*offset.x+axes[1]*offset.y)/R).xy;
+}
+
 vec2 motion(vec4 data) {
     return (data.ba*255.-128.)*.125;
 }
@@ -149,13 +162,12 @@ void lowerLayer(inout vec4 met,inout float ice,inout float mask,vec4 data,float 
     mask=mix(mask,ramp(.26,.63,beneath),b);
 }
 
-float upperLayer(vec3 n,vec2 uv,float foot) {
+float upperLayer(vec3 n,float foot) {
     // Intersect the line of sight at the high layer, including its parallax.
-    vec2 probe=goes(n*(1.+9.8/R)).xy;
+    vec2 probe=layerUV(n,10.,vec2(0.));
     vec2 at=probe-lag*motion(strata(probe))/5424.;
-    float height=textureLod(thermal,at,0.).b*18.;
-    float h=mix(9.4,clamp(height,9.4,13.),ramp(9.,11.,height));
-    vec2 lifted=goes(n*(1.+h/R)).xy;
+    float h=profileAt(at).g;
+    vec2 lifted=layerUV(n,h,vec2(0.));
     vec2 src=lifted-lag*motion(strata(at))/5424.;
     vec4 sampleHigh=strata(src);
     float center=sampleHigh.r;
@@ -164,45 +176,61 @@ float upperLayer(vec3 n,vec2 uv,float foot) {
     float visible=abi(src,foot).r;
     float local=max(.0,visible-.18);
     alpha+=.45*(local/.82-alpha)*ramp(.36,.74,center);
-    vec2 km=(uv-.5)*10848.+shift;
+    vec2 km=(src-.5)*10848.+shift;
     vec2 wind=motion(sampleHigh);
     vec2 d=vec2(3.6/10848.,0.);
     vec4 ring=vec4(strata(src+d).r,strata(src-d).r,strata(src+d.yx).r,strata(src-d.yx).r);
-    vec2 grad=ring.xz-ring.yw;
-    float edge=length(grad);
-    vec2 dir=wind/max(.56,length(wind));
-    dir=mix(vec2(1.,0.),dir,ramp(.055,.62,length(wind)));
+    float edge=length(ring.xz-ring.yw);
+    vec2 flow=wind/max(.1,length(wind));
+    // Estimate a strand axis over the footprint the plume travels through.
+    // Work in double angles so that opposite ends of the same strand agree.
+    vec2 features=.445*profileAt(src).ba+.555*profileAt(src+.334*wind/5424.).ba;
+    vec2 fallback=vec2(flow.x*flow.x-flow.y*flow.y,2.*flow.x*flow.y);
+    vec2 axis2=features+.14*fallback*(1.-ramp(.045,.21,length(features)));
+    float angle=length(axis2)>.0001 ? .5*atan(axis2.y,axis2.x) : 0.;
+    vec2 dir=vec2(cos(angle),sin(angle));
+    if(dot(flow,dir)<0.)dir=-dir;
     vec2 bend=vec2(swell(vec3(.41*km,6.)),swell(vec3(.44*km,12.)));
     km+=.11*bend;
     float thread=brushed(km,dir,1.38);
     float body=.69*swell(vec3(.74*km,6.))+.51*swell(vec3(1.40*km,9.));
     float puff=.54*swell(vec3(km*2.65,11.))+.39*swell(vec3(km*6.4,13.));
     float opaque=ramp(.41,.83,alpha);
-    float streak=.023*thread+.018*body+.014*puff;
+    float streak=.054*thread+.013*body+.015*puff;
     float envelope=alpha*(1.-.82*alpha);
     float opacity=alpha+envelope*streak;
-    opacity+=min(.27,edge)*(.078*body+.084*puff+.042*thread);
+    opacity+=min(.27,edge)*(.068*body+.070*puff+.073*thread);
     // The outer strands of a small outflow fan away from a compact source.
     vec2 e=vec2(7./10848.,0.);
     float surround=.25*(strata(src+e).r+strata(src-e).r+strata(src+e.yx).r+strata(src-e.yx).r);
     float smallPlume=(1.-ramp(.106,.32,surround))*ramp(1.2,4.,length(wind));
     smallPlume*=ramp(.008,.077,center);
     if(smallPlume>.001) {
-        vec2 flank=grad/max(.16,length(grad));
-        vec2 axis=dir-.78*flank;
-        vec2 ray=axis/max(.24,length(axis));
-        float sharp=brushed(1.34*km,ray,1.13);
         float trail=0.;
         for(int j=1;j<=3;j++) {
-            vec2 sampleUV=src-float(j)*ray*(2.1/10848.);
+            vec2 sampleUV=src-float(j)*dir*(2.1/10848.);
             trail=max(trail,strata(sampleUV).r*(1.-.21*float(j)));
         }
-        float strand=.54*sharp+.29*brushed(km*2.3,ray,1.24)+.26*thread;
-        float plume=opacity*(.74+.265*strand+.069*body)
-                   +.094*ramp(.06,.36,trail)*ramp(-.42,1.28,strand);
+        float sharp=brushed(1.32*km,dir,1.49);
+        float strand=.47*sharp+.32*brushed(km*2.55,dir,1.42)+.18*brushed(km*5.,dir,1.0)+.26*thread;
+        float plume=(.46*opacity+.54*max(.0,visible-.178))*(1.074+.225*strand+.078*body+.044*puff)
+                   +.143*ramp(.06,.36,trail)*ramp(-.42,1.28,strand);
         opacity=mix(opacity,plume,smallPlume);
     }
-    opacity+=opaque*(.015*body+.020*puff+.018);
+    // The boundary of a deep anvil has a translucent fringe spilling
+    // outwards along the flow. Keep the bright core intact.
+    float fringe=ramp(.08,.44,edge)*ramp(.22,.46,surround)*(1.-ramp(.6,.9,alpha));
+    if(fringe>.001) {
+        vec2 d=wind/max(.65,length(wind));
+        float feather=.56*brushed(2.35*km,d,1.8)+.33*brushed(km*4.5,d,1.85);
+        float brightness=mix(alpha,max(.015,(visible-.173)/.822),.7);
+        float veil=brightness+.023+.078*ramp(.04,.48,alpha);
+        float glow=mix(opacity+.133,veil,.20);
+        opacity=mix(opacity,glow+.036*feather+.023*puff,fringe);
+        opacity=mix(opacity,.61*opacity+.38*alpha+.054,fringe*ramp(.51,.87,alpha));
+    }
+    opacity=mix(opacity,alpha,.37*opaque);
+    opacity+=opaque*(.004*body+.012*puff+.004);
     opacity*=.94+.06*ramp(.25,.49,alpha);
     return sat(opacity);
 }
@@ -297,13 +325,41 @@ float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,vec
                     +.37*sigma*cluster+.43*sigma*small;
         lum=mix(lum,filament,.94*linear*fine);
     }
-    float through=ramp(3.,6.0,height)*ramp(.009,.037,sigma)*(1.-ramp(.26,.5,mean))*(1.-ice)*(1.-coarse);
+    float through=.44*ramp(3.,6.0,height)*ramp(.009,.037,sigma)*(1.-ramp(.26,.5,mean))*(1.-ice)*(1.-coarse);
     if(through>.001) {
         vec3 drift=q+.04*warp+.012*patches.yzw;
         float mass=.73*swell(drift*2.23)+.49*swell(drift*4.11)+.28*swell(drift*7.7)+.16*small;
         float tuft=ramp(.69,2.20,mass+.69*cluster+3.10*(mean-.21));
         float sunlit=max(.15,lum-.072*through)+(.282+.044*small)*tuft;
         lum=mix(lum,min(.846,sunlit),through*fine);
+    }
+    // Sunlit low cloud can remain visible below weak ice even where
+    // the top retrieval describes only the higher of the two layers.
+    if(height>2. && coarse<.999) {
+        vec2 bands=strata(uv).rg;
+        float window=ramp(.031,.067,bands.r)*(1.-ramp(.22,.385,bands.r))*
+                  (1.-ramp(.195,.39,local.r))*ramp(.042,.118,bands.g-.56*bands.r)
+                  *ramp(2.,4.,height)*(1.-coarse);
+        if(window>.001) {
+            vec3 u=q+.055*warp+.011*patches.yzw;
+            vec3 top=cloudCaps(q*1.50,dir,w,.78*warp,.72*patches.yzw,foot*1.50);
+            float slope=top.x-.74+.36*top.y;
+            float base=.62*cluster+.49*swell(u*1.92)+.20*swell(u.zxy*4.72);
+            float hill=base+.139*small+1.32*slope;
+            float excess=met.r-.19-.78*bands.r;
+            float strength=clamp(5.87*excess+2.65*(bands.g-.19)+.46*(mean-.2),-.50,1.95);
+            float mound=hill+strength;
+            float crest=.63*slope+.04*hill;
+            float puff=.176+.468*ramp(.45,2.27,mound)+.173*ramp(1.8,3.28,mound);
+            puff+=(.034*small+.154*crest)*ramp(.16,.49,puff);
+            float faint=(1.-ramp(.078,.165,bands.r))*(1.-ramp(.188,.283,local.r));
+            float puffWeight=.61+.22*faint;
+            float keep=ramp(.137,.28,excess)*ramp(.0,.29,mean-.2);
+            float result=mix(lum,puff,puffWeight);
+            result=mix(result,max(.16,lum*.99),.88*keep);
+            result+=faint*.028*(1.-ramp(.13,.26,excess));
+            lum=mix(lum,result,window*fine);
+        }
     }
     float side=(swell(pos*.81)-swell((pos+.46*sun)*.81))*.061;
     return lum+side*fine*ramp(.22,.47,lum)*(1.-ice*.76)*(1.-shapes.x-shapes.y);
@@ -366,19 +422,43 @@ void main() {
     float level=mix(.13+.87*distant,met.g,fine*.96);
     float separate=g*day*(1.-ramp(.27,1.05,foot))*generation;
     float upper=0.;
+    vec2 lowerUV=fixedGrid.xy;
+    float lowerHeight=max(.35,aux.b*18.);
+    vec2 displacement=vec2(0.);
+    float upperHeight=0.;
+    vec3 lowShift=vec3(0.);
     if(separate>.001){
-        vec4 bands=strata(fixedGrid.xy);
         float before=met.g;
+        // Each layer has its own line of sight and motion. Displace
+        // the model inputs together, including those that cast shadows.
+        vec2 heights=profileAt(fixedGrid.xy).rg;
+        float low=heights.x;
+        upperHeight=heights.y;
+        vec2 lowPos=layerUV(n,low,registration.zw);
+        // Move small lobes and their shadows with the parent cloud.
+        // Project the low top back along the GOES line to sea level.
+        vec3 sight=6.61073288*vec3(-.7313537016,-.6819983601,0.)-n;
+        vec2 delta=registration.xy*low-lag*registration.zw;
+        lowShift=separate*(axes[0]*delta.x+axes[1]*delta.y+
+                          low*(n-sight/max(.45,dot(n,sight))));
+        lowerUV=mix(fixedGrid.xy,lowPos,separate);
+        displacement=lowerUV-fixedGrid.xy;
+        met=mix(met,abi(lowerUV,foot),separate);
+        vec4 lowAux=textureLod(thermal,lowerUV,0.);
+        mask=mix(mask,lowAux.g,separate);
+        ice=mix(ice,lowAux.a,separate);
+        vec4 bands=strata(lowerUV);
+        lowerHeight=mix(lowerHeight,low,separate*max(ramp(.026,.125,bands.r),1.-ramp(3.,5.,lowerHeight)));
         lowerLayer(met,ice,mask,bands,separate);
         level+=met.g-before;
         float fog=separate*ramp(.060,.14,bands.r)*(1.-ramp(.27,.44,bands.r));
         met.b+=.028*fog*ramp(.08,.20,bands.g-.53*bands.r);
         met.a=mix(met.a,.595,fog*(1.-ramp(.39,.66,met.g)));
-        if(isolate!=1)upper=upperLayer(n,fixedGrid.xy,foot)*separate;
+        if(isolate!=1)upper=upperLayer(n,foot)*separate;
     }
     float synthetic=0.;
     if(generation>.001 && foot<5.){
-        float y=formation(n*R,foot,met,ice,mask,1.-g*day,fixedGrid.xy);
+        float y=formation(n*R+lowShift,foot,met,ice,mask,1.-g*day,lowerUV);
         synthetic=generation*(y-met.g);
     }
     float y=clamp(level+synthetic,.09,1.);
@@ -411,10 +491,10 @@ void main() {
     vec2 gradient=vec2(dFdx(y),dFdy(y));
     vec2 light=vec2(dot(sun,axes[0]),dot(sun,axes[1]));
     float ridge=dot(light,gradient)/max(.033,foot);
-    float height=mix(1.4+ice*7.,max(.35,aux.b*18.),g);
-    height=mix(height,1.33,separate*ramp(.06,.23,upper));
+    float height=mix(1.4+ice*7.,lowerHeight,g);
     vec3 sunward=normalize(n+(sun-n*mu)*min(.004,height/(R*max(.3,mu))));
     vec3 shadowUV=goes(sunward);
+    shadowUV.xy+=displacement;
     float up=abi(shadowUV.xy,foot).g;
     if(separate>.001)up-=separate*.81*transmissionLoss(strata(shadowUV.xy).r);
     float shade=g*day*ramp(.21,.76,up)*(1.-ramp(.15,.58,y));
@@ -423,7 +503,7 @@ void main() {
         vec3 toward=sun-n*mu;
         float h0=clamp(height,.93,2.3);
         vec3 lowSun=normalize(n+toward*h0/(R*max(.3,mu)));
-        vec2 st=goes(lowSun).xy;
+        vec2 st=goes(lowSun).xy+displacement;
         vec4 above=abi(st,foot);
         vec4 properties=textureLod(thermal,st,0.);
         lowerLayer(above,properties.a,properties.g,strata(st),separate);
@@ -431,18 +511,23 @@ void main() {
         float mixIn=(1.-ramp(.045,.24,foot))*generation*day*g;
         float local=0.;
         if(weight>.005) {
-            float blocker=formation(lowSun*R,foot,above,properties.a,properties.g,0.,st);
+            float blocker=formation(lowSun*R+lowShift,foot,above,properties.a,properties.g,0.,st);
             local=weight*ramp(.21,.68,blocker)*(1.-ramp(.15,.61,y));
         }
         shade=mix(shade,max(.68*local,.40*shade),mixIn*(1.-ramp(.43,.64,y))*(1.-ice));
     }
+    float upperShadow=0.;
     if(foot<1.05 && separate>.001 && isolate!=1){
-        vec3 uplift=normalize(n+(sun-n*mu)*11./(R*max(.3,mu)));
-        vec2 sunUV=goes(uplift*(1.+10./R)).xy;
+        float high=upperHeight;
+        vec3 toward=sun-n*mu;
+        vec3 uplift=normalize(n+toward*high/(R*max(.3,mu)));
+        vec2 sunUV=layerUV(uplift,high,vec2(0.));
         float lightBlock=strata(sunUV-lag*motion(strata(sunUV))/5424.).r;
-        float shadow=ramp(.32,.84,lightBlock);
-        shade=mix(shade,.8*shadow,separate*ramp(.09,.31,lightBlock));
-        shade=max(.90*shadow*separate,shade*(1.-.83*ramp(.02,.17,upper)));
+        float shadow=ramp(.29,.84,lightBlock);
+        shade=1.-(1.-shade*(1.-.56*ramp(.04,.25,upper)))*(1.-.915*shadow*separate);
+        // Low clouds can lie in the shadow of a displaced upper sheet.
+        vec2 lowUV=layerUV(normalize(n+toward*max(0.,high-height)/(R*max(.3,mu))),high,vec2(0.));
+        upperShadow=.56*separate*ramp(.32,.82,strata(lowUV-lag*motion(strata(lowUV))/5424.).r);
     }
     if(isolate==2 && generation>.001)shade=0.;
     base*=1.-.72*shade;
@@ -450,23 +535,23 @@ void main() {
         vec3 lightDir=sun-n*mu;
         vec2 uvA=goes(normalize(n+lightDir*.0010)).xy;
         vec2 delta=uvA-fixedGrid.xy;
-        float ahead=abi(fixedGrid.xy+.20*delta,foot).g;
-        float behind=abi(fixedGrid.xy-.20*delta,foot).g;
+        float ahead=abi(lowerUV+.20*delta,foot).g;
+        float behind=abi(lowerUV-.20*delta,foot).g;
         float slope=clamp(behind-ahead,-.38,.38);
         float edge=(1.-ramp(.09,1.,foot))*day*g*generation;
         white+=vec3(1.,.92,.87)*(.306*slope*edge);
         base*=1.-.14*edge*ramp(.38,.72,ahead)*(1.-ramp(.16,.42,y));
     }
-    vec3 rgb=mix(base,white,opacity);
+    vec3 rgb=mix(base,white*(1.-upperShadow),opacity);
     ridge=ridge*inversesqrt(1.+ridge*ridge);
     rgb-=.039*ridge*ramp(.14,.55,y);
     // Warm sunlit slopes and blue diffuse skylight in shaded folds.
     rgb+=vec3(-.055,-.011,.047)*clamp(ridge,-1.,1.)*ramp(.24,.62,y);
-    // Composite cloud radiance from the two heights in back-to-front order.
-    float veil=ramp(.035,.147,upper)*(1.-ramp(.203,.53,upper));
+    // Composite the two layers in back-to-front order.
+    float veil=ramp(.058,.17,upper)*(1.-ramp(.203,.53,upper));
     // Diffuse fill limits the contrast seen through thin ice.
-    rgb=mix(rgb,vec3(.18,.20,.24),.154*veil*(1.-ramp(.72,.97,y)));
-    rgb=mix(rgb,vec3(.979,.98,.998),upper*(1.-.093*veil));
+    rgb=mix(rgb,vec3(.18,.20,.24),.173*veil*(1.-ramp(.50,.84,y)));
+    rgb=mix(rgb,vec3(.979,.98,.998),upper*(1.-.149*veil));
     // Night coverage remains legible in cool reflected light.
     float sunlight=ramp(-.20,.38,mu);
     vec3 ambient=mix(vec3(.44,.54,.69),vec3(1.),sunlight);

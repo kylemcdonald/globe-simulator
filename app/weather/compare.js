@@ -1,4 +1,4 @@
-import { basis, clamp, D, dot, R } from './engine.js?v=3'
+import { basis, clamp, D, dot, R } from './engine.js?v=4'
 
 const $ = (id) => document.getElementById(id)
 const url = (name) => new URL('./maps/passes/' + name, import.meta.url)
@@ -202,6 +202,7 @@ export function comparisons({ canvas, camera, fly, schedule, stop, leave }) {
       east: x,
       north: y,
       lag: site.lag,
+      registration: site.registration,
       isolate: detail ? isolation : 0,
     })
     const key = [site.key, x, y, span, res].join()
