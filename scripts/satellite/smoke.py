@@ -46,6 +46,12 @@ def run(page, url):
     assert shot("#simulation") == initial
     page.select_option("#channel", "11")
     assert page.is_visible("#formKey") and "forms=1" in page.url
+    assert page.locator("#formKey span").all_inner_texts() == [
+        "Cumulus",
+        "Cellular",
+        "Thin ice",
+        "Scattered",
+    ]
     assert shot("#abi") != abi and shot("#simulation") == initial
     page.reload()
     loaded(page)

@@ -54,23 +54,36 @@ float swell(vec3 p) {
     return (textureLod(field,(floor(v)+.5+f*f*(3.-2.*f))/64.,0.).r-.5)*5.28;
 }
 
-// A thin ice cloud can extend beyond the phase retrieval. Continue the
-// filament only where B04 and nearby ice both support the extension.
-vec3 formsAt(vec2 p,vec4 state,vec4 layer) {
+// Keep the form overlay and simulation driven by the same GOES samples.
+vec4 formsAt(vec2 p,vec4 state,vec4 layer) {
     float sigma=state.g*.20;
-    vec3 shapes=cloudForms(state.r,sigma,(state.a-.5)*4.,layer.b,layer.a,layer.r*18.);
+    vec2 d=vec2(1.,0.);
+    vec4 ring=vec4(lookup(2,p+d).a,lookup(2,p-d).a,lookup(2,p+d.yx).a,lookup(2,p-d.yx).a);
+    float contrast=localContrast(lookup(2,p).a,ring);
+    vec4 shapes=cloudForms(state.r,sigma,(state.a-.5)*4.,layer.b,layer.a,layer.r*18.,contrast);
+    vec4 abi=lookup(3,p);
+    // Use nearby ice with a cirrus-band signal or an aligned visible tail
+    // to continue a thin filament beyond the phase retrieval.
     if(state.r<.38 && sigma<.026 && shapes.z<.999) {
-        float band=lookup(3,p).r;
         float near=max(lookup(1,p-3.*iceFlow.xy).b,lookup(1,p+3.*iceFlow.xy).b);
         float far=max(lookup(1,p-6.*iceFlow.xy).b,lookup(1,p+6.*iceFlow.xy).b);
-        float tail=max(.94*near,.77*far)*smoothstep(.002,.012,band);
+        float tail=max(.94*near,.77*far)*smoothstep(.002,.012,abi.r);
+        float line=smoothstep(.16,.23,lookup(2,p).a)*smoothstep(.35,.61,iceFlow.z);
+        tail=max(tail,.94*line*max(near,far));
         shapes.z=max(shapes.z,tail*(1.-smoothstep(.011,.026,sigma))*(1.-smoothstep(.24,.38,state.r)));
     }
-    shapes.z*=.15+.85*smoothstep(.14,.53,iceFlow.z);
+    // A warm infrared return and bright shortwave reflection can reveal
+    // lower cloud through thin ice. Keep an underlying bank when supported.
+    float below=layer.b*smoothstep(.54,.74,abi.a)*smoothstep(.11,.295,abi.g)
+               *(1.-smoothstep(.073,.23,abi.r))*smoothstep(.31,.71,layer.a);
+    shapes.y=max(shapes.y,.94*below*(1.-smoothstep(.032,.062,sigma)));
+    float aligned=smoothstep(.31,.72,iceFlow.z);
+    float stripe=layer.b*aligned*(1.-smoothstep(.22,.38,state.r))*(1.-smoothstep(.020,.043,sigma));
+    shapes.z=max(shapes.z,stripe)*(.15+.85*smoothstep(.14,.53,iceFlow.z));
     return shapes;
 }
 
-float luminance(vec2 p,float footprint,vec4 state,vec4 layer,vec3 shapes,out float v) {
+float luminance(vec2 p,float footprint,vec4 state,vec4 layer,vec4 shapes,out float v) {
     vec2 axis=lookup(2,p).xy*2.-1.;
     float sigma=state.g*.20;
     float skew=(state.a-.5)*4.;
@@ -80,35 +93,45 @@ float luminance(vec2 p,float footprint,vec4 state,vec4 layer,vec3 shapes,out flo
     vec3 pos=vec3(p+.16*drift.xy+.045*patches.yw+.13*oriented,12.+.19*drift.z);
     float body=.65*swell(pos*.81)+.57*swell(pos.yzx*1.53)+.39*swell(pos.zxy*3.30);
     float small=weatherDetail(patches,state.r,sigma,layer.b,skew,layer.a);
-    float lum=cloudLight(state.r,sigma,layer.b,layer.a,skew,body,small,detail);
+    float lum=cloudLight(state.r,sigma,layer.b,layer.a,skew,body,small,detail,layer.r*18.);
     float side=swell(pos*.81)-swell((pos+.46*light)*.81);
     v=detail*(body+.48*small);
     lum+=.054*detail*side*smoothstep(.22,.47,lum)*(1.-.76*layer.b);
     vec2 dir=light.xy/max(.35,length(light.xy));
     vec2 bend=drift.xy+.37*oriented;
     if(shapes.x>.001) {
-        vec3 cap=billows(p+seed.xy,dir,bend,patches.yw,footprint,false);
+        vec3 cap=billows(p+seed.xy,dir,bend,patches.yw,footprint,false,vec2(0.));
         float y=roundedLight(state.r,body,small,cap,lum);
         lum=mix(lum,y,detail*shapes.x);
         v=mix(v,detail*3.*(cap.x-.75),shapes.x);
     }
     if(shapes.y>.001) {
-        float large=largeCells(layer.r*18.,skew);
-        vec3 cap=marineBank(p+seed.xy,dir,bend,patches.yw,footprint,large);
+        float large=max(largeCells(layer.r*18.,skew),.79*layer.b);
+        vec2 wind=lookup(4,p).xy*255.-128.;
+        vec2 stretch=.27*axis+.18*cellAxis(wind,9.);
+        vec3 cap=marineBank(p+seed.xy,dir,bend,patches.yw,footprint,large,stretch);
         lum=mix(lum,bankLight(state.r,sigma,body,small,cap,large),detail*shapes.y);
         v=mix(v,detail*1.9*(cap.x-.75),shapes.y);
+    }
+    if(shapes.w>.001) {
+        float sunlit=smallCumulus(state.r,sigma,layer.a,body,small,mix(pos,vec3(p,12.),.5),lum);
+        lum=mix(lum,sunlit,detail*shapes.w);
     }
     if(shapes.z>.001) {
         vec2 crossWind=vec2(-iceFlow.y,iceFlow.x);
         float band=lookup(3,p).r;
-        float thread=fibers(p,iceFlow.xy,footprint);
-        float signal=smoothstep(.001,.044,band);
+        float focus=smoothstep(.37,.77,iceFlow.z)*(1.-smoothstep(.31,.57,state.b));
+        float thread=fibers(p,iceFlow.xy,footprint,focus);
+        float signal=smoothstep(.001,.051,band);
         float vis=lookup(2,p).w;
         float edge=vis-.5*(lookup(2,p+crossWind*1.33).w+lookup(2,p-crossWind*1.33).w);
-        float core=smoothstep(-.008,.036,edge);
+        float core=smoothstep(-.007,.033,edge);
         float transmission=1.-smoothstep(.21,.36,state.r);
-        float plume=.040*signal+.035*core+.007*smoothstep(.22,.73,core);
-        float veil=state.r+transmission*plume+(.011+.021*signal)*thread+.0045*body+.002*small;
+        float plume=.038*signal+.037*core+.009*smoothstep(.22,.73,core);
+        float veil=state.r+transmission*plume+(.011+.019*signal)*thread+.0034*body+.002*small;
+        float narrow=state.r+.794*edge+.053*thread+.35*(state.r-.18);
+        veil=mix(veil,narrow,focus);
+        veil+=shapes.y*(lum-state.r);
         lum=mix(lum,max(.135,veil),detail*shapes.z);
         v=mix(v,detail*thread,shapes.z);
     }
@@ -120,7 +143,7 @@ vec4 cloud(vec2 p,float footprint) {
     vec4 state=lookup(0,p);
     vec4 layer=lookup(1,p);
     float v;
-    vec3 shapes=formsAt(p,state,layer);
+    vec4 shapes=formsAt(p,state,layer);
     float lum=luminance(p,footprint,state,layer,shapes,v);
     // Subtract drift in the random field at the scale resolved by ABI.
     vec2 t=p/40.+.5;
@@ -132,7 +155,7 @@ vec4 cloud(vec2 p,float footprint) {
     float sharpen=smoothstep(.20,.36,state.g);
     bright+=detail*.058*sharpen*(bright-.38);
     float highContrast=smoothstep(.015,.05,state.g*.2);
-    float keep=max(.11,1.-dot(shapes,vec3(.50,.33,.89)));
+    float keep=max(.11,1.-dot(shapes.xyz,vec3(.50,.33,.89)));
     lum=bright+(lum-state.r-1.06*keep*bias)*mix(1.,gain,detail*keep*(.14+.37*highContrast));
     lum=clamp(lum,.127,.997);
     float ice=layer.b;
@@ -165,10 +188,12 @@ vec3 overhead(vec2 p) {
     float upSun=smoothstep(.24,.73,textureLod(residual,(p+offset)/40.+.5,1.7).g);
     y-=detail*.063*upSun*(1.-smoothstep(.15,.42,y));
     // Residual marine surface grain and sensor-scale variation.
-    float scale=1.-smoothstep(.012,.057,pixelKm);
-    float grain=noise3(vec3(p*vec2(45.,68.),49.)).x;
-    y+=detail*.005*scale*grain*(1.-smoothstep(.21,.57,y));
-    return ocean(y)+vec3(-.037,-.008,.042)*side*detail*smoothstep(.28,.55,y);
+    if(y<.284 && pixelKm<.095) {
+        vec2 q=mat2(.929,-.37,.37,.929)*p;
+        float wave=oceanGrain(vec3(q.x,1.57*q.x+.33*q.y,q.y),pixelKm);
+        y+=detail*wave*(1.-smoothstep(.154,.284,y));
+    }
+    return ocean(y)+vec3(-.049,-.009,.047)*side*detail*smoothstep(.28,.55,y);
 }
 
 // Oblique orthographic view. Integrate the analytical vertical profile over
@@ -224,10 +249,11 @@ void main() {
         vec4 a=lookup(2,p), b=lookup(3,p), c=lookup(1,p);
         if(channel==11) {
             vec4 state=lookup(0,p);
-            vec3 forms=formsAt(p,state,c);
+            vec4 forms=formsAt(p,state,c);
             vec3 rgb=vec3(.065,.095,.142)+.13*state.r;
             rgb=mix(rgb,vec3(1.,.65,.28),forms.x);
             rgb=mix(rgb,vec3(.28,.86,.71),forms.y);
+            rgb=mix(rgb,vec3(1.,.91,.53),forms.w);
             rgb=mix(rgb,vec3(.65,.58,1.),forms.z);
             color=vec4(rgb,1.);
             return;

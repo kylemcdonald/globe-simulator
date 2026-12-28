@@ -83,20 +83,22 @@ float swell(vec3 v){
 // Average a ring of neighboring ABI samples at 1.75 km radius at nadir.
 // A bright pixel surrounded by ocean needs a smaller cloud footprint than
 // one at the same brightness along the edge of a large cloud.
-float neighborhood(vec2 uv,float foot) {
+vec4 neighborhood(vec2 uv,float foot,float mean) {
     vec2 d=vec2(3.5/21696.,0.);
-    return .25*(abi(uv+d,foot).g+abi(uv-d,foot).g+abi(uv+d.yx,foot).g+abi(uv-d.yx,foot).g);
+    vec4 ring=vec4(abi(uv+d,foot).g,abi(uv-d,foot).g,abi(uv+d.yx,foot).g,abi(uv-d.yx,foot).g);
+    return vec4(dot(ring,vec4(.25)),.72*localContrast(mean,ring),ring.xz-ring.yw);
 }
 
-vec3 caps(vec2 p,vec2 light,vec2 warp,vec2 fine,float foot,bool deck,float large) {
-    return deck ? marineBank(p,light,warp,fine,foot,large) : billows(p,light,warp,fine,foot,false);
+vec3 caps(vec2 p,vec2 light,vec2 warp,vec2 fine,float foot,bool deck,float large,vec2 axis) {
+    if(deck)return marineBank(p,light,warp,fine,foot,large,.23*cellAxis(axis,.004));
+    return billows(p,light,warp,fine,foot,false,vec2(0.));
 }
 
-vec3 cloudCaps(vec3 p,vec3 light,vec3 w,vec3 warp,vec3 fine,float foot,bool deck,float large) {
+vec3 cloudCaps(vec3 p,vec3 light,vec3 w,vec3 warp,vec3 fine,float foot,bool deck,float large,vec3 axis) {
     vec3 cap=vec3(0.);
-    if(w.x>.001)cap+=w.x*caps(p.yz,light.yz,warp.yz,fine.yz,foot,deck,large);
-    if(w.y>.001)cap+=w.y*caps(p.zx,light.zx,warp.zx,fine.zx,foot,deck,large);
-    if(w.z>.001)cap+=w.z*caps(p.xy,light.xy,warp.xy,fine.xy,foot,deck,large);
+    if(w.x>.001)cap+=w.x*caps(p.yz,light.yz,warp.yz,fine.yz,foot,deck,large,axis.yz);
+    if(w.y>.001)cap+=w.y*caps(p.zx,light.zx,warp.zx,fine.zx,foot,deck,large,axis.zx);
+    if(w.z>.001)cap+=w.z*caps(p.xy,light.xy,warp.xy,fine.xy,foot,deck,large,axis.xy);
     return cap/max(.98,w.x+w.y+w.z);
 }
 
@@ -118,7 +120,7 @@ float iceStrands(vec2 uv,float foot) {
         float strength=length(grad);
         vec2 dir=vec2(grad.y,-grad.x)/max(.001,strength);
         vec2 w=mix(1.-f,f,k);
-        density+=w.x*w.y*smoothstep(.001,.063,strength)*fibers(km-center+shift,dir,foot);
+        density+=w.x*w.y*smoothstep(.001,.063,strength)*fibers(km-center+shift,dir,foot,0.);
     }
     return density;
 }
@@ -140,13 +142,22 @@ float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,vec
     vec3 warp=vec3(swell(q*.67),swell(q.zxy*.57),swell(q.yzx*.62));
     vec3 pos=q+.16*warp+.045*patches.yzw;
     float body=.65*swell(pos*.81)+.57*swell(pos.yzx*1.53)+.39*swell(pos.zxy*3.30);
-    float vicinity=coarse<.999 ? neighborhood(uv,foot) : mean;
+    vec4 context=coarse<.999 ? neighborhood(uv,foot,met.g) : vec4(mean,0.,0.,0.);
+    float vicinity=context.x;
     float sparse=(1.-ramp(.177,.32,vicinity))*(1.-ramp(.34,.59,mean))*(1.-coarse)*(1.-ice);
     float edge=ramp(.012,.046,sigma)*(1.-coarse);
-    body=mix(body,.58*body+.56*swell(pos*4.4)+.45*small,sparse);
+    // Preserve a continuous core for isolated puffs.
+    float cluster=body;
+    body=mix(body,.70*body+.54*swell(pos*3.8)+.33*small,sparse);
     small*=1.+.25*edge*sparse;
-    float height=textureLod(thermal,uv,0.).b*18.;
-    vec3 shapes=cloudForms(mean,sigma,skew,ice,cover,height)*(1.-coarse);
+    vec4 local=textureLod(thermal,uv,0.);
+    float height=local.b*18.;
+    vec4 shapes=cloudForms(mean,sigma,skew,ice,cover,height,context.y)*(1.-coarse);
+    // A warm, dense bank can still be visible under the ice signature.
+    // The globe tiles omit shortwave reflectance, so limit the weight.
+    float below=ice*(1.-ramp(.19,.38,local.r))*ramp(.52,.83,cover)
+               *(1.-ramp(-.19,.034,skew))*(1.-ramp(.03,.055,sigma));
+    shapes.y=max(shapes.y,.51*below*(1.-coarse));
     // Maintain rounded tops through the center of dense, isolated banks.
     float capWeight=ramp(.39,.61,mean)*ramp(.015,.034,sigma)*(1.-ramp(.61,.74,vicinity))
                    *(1.-ice)*(1.-coarse)*(1.-shapes.y);
@@ -157,24 +168,32 @@ float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,vec
         body=mix(body,low,.84*coarse);
         small*=1.-.45*coarse;
     }
-    float cut=.059*ramp(.18,.31,mean)*sparse;
-    float lum=cloudLight(mean-cut,sigma,ice,cover,skew,body,small,fine);
+    float cut=.075*ramp(.18,.31,mean)*sparse;
+    float lum=cloudLight(mean-cut,sigma,ice,cover,skew,body,small,fine,height*(1.-coarse));
     lum+=cut*(1.-fine);
     vec3 dir=sun-dot(p/R,sun)*p/R;
     dir/=max(.35,length(dir));
     if(shapes.x>.001) {
-        vec3 cap=cloudCaps(q,dir,w,warp,patches.yzw,foot,false,0.);
+        vec3 cap=cloudCaps(q,dir,w,warp,patches.yzw,foot,false,0.,vec3(0.));
         float y=roundedLight(mean,body,small,cap,lum);
         lum=mix(lum,y,fine*shapes.x);
     }
     if(shapes.y>.001) {
-        float large=largeCells(height,skew);
-        vec3 cap=cloudCaps(q,dir,w,warp,patches.yzw,foot,true,large);
+        // Lift the ABI east/south gradient into Earth coordinates, then
+        // follow its contour in the local tangent plane.
+        vec3 grad=vec3(.68199836,-.73135370,0.)*context.z-vec3(0.,0.,context.w);
+        vec3 along=cross(p/R,grad);
+        float large=max(largeCells(height,skew),.70*ice);
+        vec3 cap=cloudCaps(q,dir,w,warp,patches.yzw,foot,true,large,along);
         lum=mix(lum,bankLight(mean,sigma,body,small,cap,large),fine*shapes.y);
+    }
+    if(shapes.w>.001) {
+        float sunlit=smallCumulus(mean,sigma,cover,.88*cluster,.82*small,.715*mix(q,pos,.19),lum);
+        lum=mix(lum,sunlit,.925*fine*shapes.w);
     }
     if(shapes.z>.001) {
         float thread=iceStrands(uv,foot);
-        float veil=mean+(.012+.63*sigma)*thread+.005*body;
+        float veil=mean+(.012+.63*sigma)*thread+.005*body+shapes.y*(lum-mean);
         lum=mix(lum,max(.136,veil),fine*shapes.z);
     }
     // High ice can sit above a lower, broken cloud layer.
@@ -186,7 +205,7 @@ float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,vec
         float tufts=.73*swell(puff*1.72)+.51*swell(puff.yzx*3.44);
         float face=tufts-.7*swell((puff+dir*.42)*1.72);
         float variation=.076*tufts+.029*face+.044*small+.023*swell(puff.zxy*5.1);
-        lum+=fine*mixed*(variation+.031);
+        lum+=fine*mixed*(1.-shapes.y)*(variation+.031);
     }
     float side=(swell(pos*.81)-swell((pos+.46*sun)*.81))*.066;
     return lum+side*fine*ramp(.22,.47,lum)*(1.-ice*.76)*(1.-shapes.x-shapes.y)*(1.-shapes.z);
@@ -258,7 +277,7 @@ void main() {
     // Daylight color composite on the Earth albedo map. Closer to the
     // surface, transition to the marine palette used by the reference study.
     float h=pow(max(0.,dot(n,normalize(axes[2]+sun))),265.);
-    vec3 ocean=mix(vec3(.023,.090,.172),vec3(.164,.181,.224),zoom);
+    vec3 ocean=mix(vec3(.023,.090,.172),vec3(.168,.185,.228),zoom);
     ocean+=vec3(.11,.127,.14)*h*(1.-.77*zoom);
     ocean+=max(vec3(0.),ground-vec3(.14,.25,.48))*vec3(.26,.42,.31);
     vec3 land=ground*vec3(.85,.86,.86)*(1.+.47*dot(props.rg-.5,vec2(.56,-.83)));
@@ -267,7 +286,9 @@ void main() {
         vec3 p=n*R+vec3(shift,9.);
         float fineGround=(.004*noise(p*1.6)+.003*noise(p*12.))*(1.-ramp(.03,.8,foot));
         base+=fineGround*mix(2.,.46,sea);
-        base+=.005*noise(p*57.)*(1.-ramp(.012,.056,foot));
+        if(foot<.095 && sea>.02 && y<.48)
+            base+=oceanGrain(p,foot)*sea*(1.-ramp(.14,.48,y));
+        base+=.005*(1.-sea)*noise(p*57.)*(1.-ramp(.012,.056,foot));
     }
     float cap=ramp(.78,1.,y);
     vec3 white=mix(vec3(.984,.984,.994),vec3(1.),cap);
@@ -289,14 +310,14 @@ void main() {
         vec2 st=goes(lowSun).xy;
         vec4 above=abi(st,foot);
         vec4 properties=textureLod(thermal,st,0.);
-        float weight=ramp(.153,.22,above.g)*(1.-ramp(.27,.74,properties.a));
+        float weight=ramp(.148,.195,above.g)*(1.-ramp(.27,.74,properties.a));
         float mixIn=(1.-ramp(.045,.24,foot))*generation*day*g;
         float local=0.;
         if(weight>.005) {
             float blocker=formation(lowSun*R,foot,above,properties.a,properties.g,0.,st);
             local=weight*ramp(.21,.68,blocker)*(1.-ramp(.15,.61,y));
         }
-        shade=mix(shade,max(.49*local,.40*shade),mixIn*(1.-ramp(.43,.64,y))*(1.-ice));
+        shade=mix(shade,max(.68*local,.40*shade),mixIn*(1.-ramp(.43,.64,y))*(1.-ice));
     }
     base*=1.-.63*shade;
     if (foot<1. && day>.01 && generation>.01){
