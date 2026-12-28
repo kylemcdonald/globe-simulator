@@ -12,6 +12,7 @@ import argparse
 import multiprocessing
 import os
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -20,18 +21,16 @@ from functools import partial
 from pathlib import Path
 from urllib.parse import quote
 
+from playwright.sync_api import sync_playwright
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from serve import Handler, Server
+
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "data/film"
 # Chromium and FFmpeg write large temporary files. Keep them off a small /tmp.
 (OUT / "tmp").mkdir(parents=True, exist_ok=True)
 os.environ["TMPDIR"] = str(OUT / "tmp")
-
-import sys  # noqa: E402
-
-from playwright.sync_api import sync_playwright  # noqa: E402
-
-sys.path.insert(0, str(ROOT))
-from serve import Handler, Server  # noqa: E402
 
 PAGE = """<!doctype html><meta charset="utf-8"><title>Film</title>
 <script type="importmap">{"imports":{"three":"./vendor/three.core.min.js"}}</script>
@@ -46,8 +45,10 @@ EDITS = {
     "/renderer.js": [
         (
             "gl.uniform2f(l.resolution, w, h)",
-            "gl.uniform2f(l.resolution, w, h);gl.uniform2fv(l.nudge, opts.nudge || [0, 0]);"
-            "gl.uniform2fv(l.grain, opts.grain || [0, 0])",
+            (
+                "gl.uniform2f(l.resolution, w, h);gl.uniform2fv(l.nudge, opts.nudge || [0, 0]);"
+                "gl.uniform2fv(l.grain, opts.grain || [0, 0])"
+            ),
         ),
     ],
 }

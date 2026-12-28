@@ -309,9 +309,12 @@ void main(){
           rise=min(room,mix((k.low.r-k.low.g)*(1.3+1.5*r.y),1.6+4.*r.y*r.y,smoothstep(.02,.35,k.cover.a)));
           radius=(.55+1.1*r.z)*(.55+rise/7.);
         }
-        float u=length(d/radius+eddy*.94);
-        body=max(body,1.-smoothstep(.8,1.45,u));
-        top=max(top,rise*pow(max(0.,1.-u*u*.45),.78)*clamp(1.+eddy.y*.75,.7,1.15));
+        // Tall updrafts entrain air as they rise. Widen their footprints
+        // and taper the flanks to meet the surrounding low cloud smoothly.
+        float width=radius+.24*max(0.,rise-radius);
+        float u=length(d/width+eddy*.38);
+        body=max(body,1.-smoothstep(.15,1.4,u));
+        top=max(top,rise*pow(max(0.,1.-u*u*.57),1.36)*clamp(1.+eddy.y*.75,.7,1.15));
         if(kind==0&&rise>4.5&&rise>room*.74){
           // Outflow streams downwind of the updraft.
           float reach=radius*(2.+3.6*fract(r.y*7.3));

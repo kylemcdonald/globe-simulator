@@ -855,8 +855,13 @@ void main(){
     while (first < count && seen[first] <= top * 0.03) first++
     if (first === count) return Math.min(limit, DAYLIGHT)
     for (let i = first; i < count; ++i) sum += Math.log(seen[i])
-    const high = Math.min(7, seen[first + Math.floor((count - first) * 0.94)])
+    const diffuse = Math.min(7, seen[first + Math.floor((count - first) * 0.94)])
     const middle = Math.exp(sum / (count - first))
+    // A broad reflection at sunset deserves more highlight headroom.
+    // Measure its area against the whole frame, including the shaded land.
+    const broad = seen[Math.floor(count * 0.94)]
+    const headroom = 0.24 * Math.max(0, broad - 4) * clamp(broad / middle - 3, 0, 3)
+    const high = Math.max(diffuse, Math.min(11, broad + headroom))
     // Keep bright clouds just below white, and a dim, even view from turning gray.
     // When even the brightest diffuse subjects are deep in shadow, the
     // incident-light estimate for a sunlit white cloud is too conservative.
