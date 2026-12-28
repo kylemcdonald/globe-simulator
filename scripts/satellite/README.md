@@ -22,7 +22,7 @@ Drag, pinch, double-click or scroll on either image. Both images use one center 
 
 `passes.py` retrieves windows of B04, B03 and B02 from eight Copernicus Sentinel-2C L2A granules. Each RGB sample covers 10 m in the 6,371 km sphere’s orthographic center plane. The script transforms plane coordinates to native UTM coordinates and samples each channel, then applies the fixed display stretch used in Cloud lab. It exports 34 MiB of WebP images, previews and metadata to `data/globe/public/passes`. The full-size WebPs use quality 95. Contains modified Copernicus Sentinel data 2025. Sentinel timestamps are 128 to 281 seconds later than the estimated local GOES scan. Wind and the different viewing angles can displace clouds between panes. The comparison uses the same geography without fitting the images to each other.
 
-The shader uses nearby GOES brightness to distinguish a small cloud over the ocean from part of a larger formation. It shades billows within thick clouds while maintaining opacity underneath. In daylight close-ups, low clouds cast shadows from a second sample along the Sun direction. Ice and the coarser global infrared and forecast layers receive gentler detail. The Sentinel images in the picker and reference pane never enter this shader.
+The shader uses nearby GOES brightness to distinguish a small cloud over the ocean from part of a larger formation. In daylight close-ups it shades overlapping billows and computes low cloud shadows from a second sample toward the Sun. Thin ice follows brightness contours sampled on a 12 km grid in the GOES image plane. Blending the four surrounding directions avoids sudden rotations as you move across the globe. High-contrast regions under ice retain some small, broken cloud structure. The coarser global infrared and forecast layers receive gentler detail. The Sentinel images in the picker and reference pane never enter this shader.
 
 ### Checking fragmentation on the globe
 
@@ -32,12 +32,12 @@ The table reports mean absolute differences from Sentinel in percentage points, 
 
 | Image statistic | Earlier globe | Current globe |
 | --- | ---: | ---: |
-| Bright fraction of the frame | 2.28 | 1.40 |
-| Small share | 6.14 | 3.83 |
-| Large share | 7.33 | 6.33 |
-| Interior share | 7.85 | 4.62 |
+| Bright fraction of the frame | 1.40 | 1.24 |
+| Small share | 3.83 | 3.46 |
+| Large share | 6.33 | 6.26 |
+| Interior share | 4.62 | 5.03 |
 
-All four averages improved for each of the three seeds. Individual windows still vary. Large regions stayed closer to the reference in seven of the nine windows. In Sparse cumulus the simulation still merges too many small clouds, and in High plume it underestimates the total bright area by 6.9 percentage points. The trade cumulus example improved on overall brightness coverage but lost accuracy in the share of small fragments.
+Total bright area improved for all three seeds. Average small and large shares moved closer to Sentinel, with some differences between seeds. Interior share moved further away overall. A rounder, more continuous top helps the narrow band but can make some other clouds look too solid.
 
 ## Compare regional scenes
 
@@ -46,6 +46,8 @@ The lab reconstructs 32 × 32 km patches of daytime Pacific weather. It has a se
 Open `/cloud-lab/` on the simulator server. Try `?scene=descent` for trade cumulus, `?scene=open` for a cellular deck off Guadalupe, `?scene=front` for rolls near the Aleutians and `?scene=tropical&view=volume` to orbit a plume near Samoa. The last three regions were held out. Try `?scene=breaks` and `?scene=veil` to see cases where the reconstruction increased brightness error. The library has references for all 48 scenes. **Compare versions** replaces the GOES panel with the earlier seed 1 simulation. A direct link is `?scene=lines&view=compare&before=1`.
 
 **Compare** links all panels. Select a point to zoom and drag to pan. The GOES menu changes only the left panel. **Swipe** moves a divider across the simulation and the reference. **New seed** regenerates the small features. **Detail** at zero shows the smooth learned prediction. **3D & motion** integrates through an estimated vertical density profile. Drag to orbit or adjust tilt. Play advects this fixed field from 60 seconds before to 60 seconds after the Sentinel time at 12× speed. Cloud growth and decay are outside the model.
+
+Choose **Cloud forms** in the GOES menu to see which shapes the renderer favors. Orange marks cumulus, green marks cellular cloud and purple marks thin ice. Dark areas use the general cloud model and can include both cloud and clear sky. The colors show heuristic blending weights estimated from GOES. The renderer has no independent cloud-type labels. The selection stays active when you change scenes. A direct link is `?scene=streamer&view=compare&forms=1`. The URL also preserves the lab crop in kilometers with `x` increasing east and `y` increasing south.
 
 ## What went into the comparison
 
@@ -68,7 +70,24 @@ Open `/cloud-lab/` on the simulator server. Try `?scene=descent` for trade cumul
 2. `learn.py` trains a 37,957-parameter convolutional model directly on 24 ABI-derived and geometry features. The five targets are brightness, local contrast, the fraction of fine-scale variation expressed as a ratio of standard deviations, skewness and bright fraction. Training aggregates 10 m measurements inside 250 m cells and uses 50 m cells for fine contrast. A bounded residual adjusts the aligned visible band. Training used seed 23, 1,600 updates and evaluation every 50 updates. The selected checkpoint was step 300 with validation loss 0.11231. Using measurable statistics avoids the need to infer an unknown 3D training volume from a single photograph.
 3. `pack.py` runs the predictor on each GOES patch and writes five RGBA8 control layers. They contain the learned statistics, cloud-top and optical properties, local orientation, band views, and displacement in meters per second. The image path is separate. The program strips and checks GPS metadata on exported images before serving them.
 4. `synthesis.py` starts four periodic random fields from noise. It matches distributions of random projections of normalized 5 × 5 and 7 × 7 patches from 16 training images at five scales. A 4 MiB texture stores the fitted fields for scattered water clouds, decks, deep cloud and high wisps. Both renderers use `app/cloud-lab/detail.glsl` to mix the fields with kilometer-scale cloud bodies. The texture strength depends on the modeled contrast and opacity, so clear patches stay smooth. Large cellular gaps appear mainly in dense water clouds with strongly negative brightness skew.
-5. `app/cloud-lab/clouds.frag` uses local contrast, ice phase, orientation and predicted distribution shape. A low-pass correction limits drift in local mean and variance. The overhead view shades optical columns and displaces shadows according to the Sun. The angled view uses a cached 1,536² column texture and a 112-step orthographic ray integral through those columns. The vertical profile and illumination are approximations. At 10 m spacing the overhead output has synthetic fine features. Its real positional information is limited by ABI and registration accuracy.
+5. In both renderers, `cloudForms` blends procedural shapes using brightness, contrast, skewness, bright fraction, top height and ice phase. Cumulus uses overlapping rounded tops spaced roughly 1.55 km apart, with smaller lobes sharing the same body. Cellular banks use a 450 m pattern with shaded seams. Low broken decks blend toward a 1.82 km pattern. The model suppresses these seams in smooth, bright sheets. Thin ice uses long, narrow strands with a common bend. In the lab, phase and ABI B04 weight the dominant orientation of the visible image. Neighboring ice and B04 support extending the wisps beyond the retrieved ice mask. These scales and shape rules were chosen visually.
+6. `app/cloud-lab/clouds.frag` limits drift in local mean and variance with a low-pass correction. The overhead view shades optical columns and displaces shadows according to the Sun. The angled view uses a cached 1,536² column texture and a 112-step orthographic ray integral through those columns. The vertical profile and illumination are approximations. At 10 m spacing the overhead output has synthetic fine features. Its real positional information is limited by ABI and registration accuracy.
+
+## Three Line Islands close-ups
+
+`forms.py` measures these development examples with seed 1 and 10 m spacing. The reference is the displayed Sentinel WebP. Values closer to its column indicate a better match for one visual property. Neither the tests nor the references supply any pixels to the live simulation.
+
+| View and measurement | Earlier | Current | Sentinel-2C |
+| --- | ---: | ---: | ---: |
+| Narrow band, 12 km, fraction of dark pixels in bright regions | 9.48% | 6.83% | 6.69% |
+| Thin streamers, 12 km, directional coherence at 100 m | 0.334 | 0.858 | 0.841 |
+| Thin streamers, 12 km, directional coherence at 50 m | 0.170 | 0.797 | 0.305 |
+| Thin streamers, central diagonal only, coherence at 50 m | 0.183 | 0.858 | 0.741 |
+| Bright cloud bank, 4 km, cell contrast | 1.18% | 1.62% | 1.75% |
+
+* Open `/weather/?compare=line&km=12`. A 600 m Gaussian defines the local mean. Where it exceeds 55% of white, count pixels at least 15 percentage points darker than that mean. Shadows and edges also contribute to this proxy for holes.
+* Open `/cloud-lab/?scene=streamer&view=compare&km=12&x=4&y=7&before=1`. Coherence measures how strongly brightness gradients share an axis after Gaussian smoothing. It ranges from zero for isotropic gradients to one for parallel strands. The central strip runs from lower left to upper right and extends 1.91 km on either side. The whole image at 50 m is overly directional in the simulation. In the reference, sea texture contributes many fine edges outside the plume.
+* Open `/cloud-lab/?scene=tower&view=compare&km=4&before=1`. Cell contrast is the standard deviation of the difference between 80 m and 250 m Gaussian smooths, as a percentage of full display range. This measures variation on the scale of the cells. It cannot tell how regular the cells look.
 
 ## Regional Cloud lab results
 
@@ -79,17 +98,17 @@ The first two tables give equally weighted averages over the original 11 test sc
 | Original red | 24.93 | 0.585 | 27.01 | 0.425 | 5.42 | 2.53 |
 | Aligned red | 20.93 | 0.777 | 22.82 | 0.542 | 5.58 | 2.56 |
 | Smooth prediction | 13.81 | 0.774 | 16.22 | 0.560 | 5.54 | 2.59 |
-| Earlier simulation | 13.79 | 0.773 | 16.55 | 0.520 | 2.79 | 1.06 |
-| Updated simulation | 14.33 | 0.749 | 17.17 | 0.500 | 2.93 | 1.12 |
+| Earlier simulation | 14.33 | 0.749 | 17.17 | 0.500 | 2.93 | 1.12 |
+| Updated simulation | 14.35 | 0.741 | 17.28 | 0.492 | 3.01 | 1.22 |
 
-The model improves brightness most. Adding procedural structure approximately halves the contrast error compared with the smooth prediction at a cost of 0.95 brightness levels in 250 m mean absolute error. Texture error compares local standard deviations, measured from all 10 m samples within the specified cell size. Variances are averaged on the 250 m grid with a Gaussian of 400 m standard deviation before taking their square roots. SSIM uses an 11 × 11 Gaussian window on 250 m averages. The smooth model scores highest there. A realistic tuft can be in the wrong place.
+The model improves brightness most. Adding procedural structure approximately halves the contrast error compared with the smooth prediction at a cost of 1.06 brightness levels in 250 m mean absolute error. Texture error compares local standard deviations, measured from all 10 m samples within the specified cell size. Variances are averaged on the 250 m grid with a Gaussian of 400 m standard deviation before taking their square roots. SSIM uses an 11 × 11 Gaussian window on 250 m averages. The smooth model scores highest there. A realistic tuft can be in the wrong place.
 
 | Method | 10 m mean absolute error | Bright area error in percentage points | Mean intersection over union |
 | --- | ---: | ---: | ---: |
 | Original red | 27.79 | 12.07 | 0.482 |
 | Aligned red | 23.66 | 10.66 | 0.530 |
-| Earlier simulation | 17.98 | 4.04 | 0.517 |
-| Updated simulation | 18.43 | 3.34 | 0.516 |
+| Earlier simulation | 18.43 | 3.34 | 0.516 |
+| Updated simulation | 18.52 | 3.29 | 0.513 |
 
 A bright pixel exceeds 0.38 on the normalized display scale. The bright footprint is a visual proxy. Glare, land and thin layers can confound it. Area error is the absolute difference in bright percentages per scene. Overlap measures the intersection divided by the union of the two binary footprints. Two empty footprints would score one. The simulation estimates total area more closely. Alignment alone slightly outperforms the simulation at placing individual bright pixels.
 
@@ -99,12 +118,12 @@ A bright pixel exceeds 0.38 on the normalized display scale. The bright footprin
 
 | Scenes | Patch distance, old → new | Edge distance, old → new | Tone distance, old → new |
 | --- | ---: | ---: | ---: |
-| 11 original test scenes | 2.166 → 2.009 | 1.194 → 1.197 | 7.584 → 7.498 |
-| 6 new passes | 0.985 → 0.693 | 0.506 → 0.411 | 15.904 → 15.735 |
+| 11 original test scenes | 2.009 → 1.931 | 1.197 → 1.165 | 7.498 → 7.129 |
+| 6 new passes | 0.693 → 0.797 | 0.411 → 0.490 | 15.735 → 16.144 |
 
-The patch and tone distributions improved on both groups. The original test’s edge distance changed very little. Mean pixel error increased slightly on both groups. On the six follow-ups, the 1 km brightness error rose from 20.43 to 20.53 compared with 26.21 for raw red. At 10 m the error rose from 22.21 to 22.35. Bright area error rose from 1.51 to 2.40 percentage points and overlap improved from 0.524 to 0.530. These small groups of ocean scenes cannot establish worldwide performance.
+All three appearance measures improved on the original test group and regressed on the six follow-ups. For those six, mean absolute brightness error rose from 20.53 to 20.90 at 1 km and from 22.35 to 22.78 at 10 m. Bright area error fell from 2.40 to 1.62 percentage points. These small groups of ocean scenes cannot establish worldwide performance.
 
-On an RTX 5090 using Chromium and Vulkan the globe zoom test measured 60.0 animation callbacks per second over 120 intervals at 1,200 × 800 with a 95th-percentile interval of 16.8 ms. The animated Guadalupe deck test ran at 58.5 callbacks per second at 1,056 × 1,056. These are local measurements with data loaded. They exclude network startup and offline inference.
+On an RTX 5090 using Chromium and Vulkan the globe zoom test measured 60.0 animation callbacks per second over 120 intervals at 1,200 × 800 with a 95th-percentile interval of 16.7 ms. The animated Guadalupe deck test ran at 60.0 callbacks per second at 1,056 × 1,056. These are local measurements with data loaded. They exclude network startup and offline inference.
 
 ## Reproduce
 
@@ -136,10 +155,11 @@ In a second shell, set `LAB_URL` and `GLOBE_URL` to the running server’s `/clo
 .venv/bin/python scripts/satellite/smoke.py "$LAB_URL" --scale 2
 .venv/bin/python scripts/satellite/globe_check.py "$GLOBE_URL"
 .venv/bin/python scripts/satellite/structure.py "$GLOBE_URL"
+.venv/bin/python scripts/satellite/forms.py "$GLOBE_URL"
 ```
 
 `evaluate.py` reads the actual WebGL output, benchmarks all four methods and exports 3,200 × 3,200 lossless PNG frames. No Sentinel image is opened inside that browser session. `verify.py` remeasures the saved images against uncompressed Sentinel data. It checks all 864 GOES input windows, confirms region separation, adds 10 m metrics and generates overlap diagrams. The two red baselines for 10 m metrics use CPU interpolation checked against the browser’s 1 km averages. `smoke.py` exercises scene selection, seed reproducibility, panning, motion, mobile layouts and the static fallback.
 
-`previous.py` reads the renderer from Git revision `7977e6c` and renders seed 1 with the same input maps. The two version comparison steps are optional and require that revision in local history. Existing frames from that renderer can be supplied with `--saved DIRECTORY`. The globe test checks zoom anchoring, streamed levels, switching the detail and seed, observation layers, URL persistence, date line, polar regions, infrared fallback and mobile controls. It also opens all nine windows, pans both panes and checks that changing the seed leaves the observation alone. `structure.py` requires the same Git revision and writes per-location measurements to `data/globe/structure.json`.
+`previous.py` reads the renderer from Git revision `9da517f` and renders seed 1 with the same input maps. Existing frames from that renderer can be supplied with `--saved DIRECTORY`. The globe test checks zoom anchoring, streamed levels, switching the detail and seed, observation layers, URL persistence, date line, polar regions, infrared fallback and mobile controls. It also opens all nine windows, pans both panes and checks that changing the seed leaves the observation alone. `structure.py` and `forms.py` require the same Git revision and write measurements to `data/globe/structure.json` and `data/globe/forms.json`.
 
 The browser serves per-scene and aggregate results at `/cloud-lab/samples/metrics.json` and `/cloud-lab/samples/appearance.json`. To inspect one scene, select **This scene** below the viewer. If you change model weights or shaders, regenerate controls, renders, verification diagrams and metrics together. Use a new scene key if the source crop changes so cached values still refer to the correct observation.

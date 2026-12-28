@@ -71,7 +71,7 @@ def inspect(path):
     return np.array(rows)
 
 
-def render(args, p, sites, old):
+def render(args, p, sites, old, *, measure=inspect, seeds=SEEDS, pixels=PIXELS):
     browser, page = launch(p, args)
     page.set_default_timeout(30000)
     page.goto(args.url.rstrip("/") + "/engine.js")
@@ -84,18 +84,17 @@ def render(args, p, sites, old):
                     body=src, content_type="text/plain"
                 ),
             )
-    page.evaluate(RENDER, PIXELS)
+    page.evaluate(RENDER, pixels)
     rows = []
     for s in sites:
-        assert s["width"] == 48
         page.evaluate("s=>showPass(s)", s)
         page.wait_for_function("!window.statusNow.busy")
         page.wait_for_timeout(350)
         samples = []
-        for seed in SEEDS:
+        for seed in seeds:
             with page.expect_download() as dl:
                 page.evaluate("seed=>savePass(seed)", seed)
-            samples.append(inspect(dl.value.path()))
+            samples.append(measure(dl.value.path()))
         rows.append(samples)
     browser.close()
     return np.stack(rows)
@@ -103,6 +102,7 @@ def render(args, p, sites, old):
 
 def run(args):
     sites = json.loads((PUBLIC / "index.json").read_text())
+    assert all(s["width"] == 48 for s in sites)
     cv2.setNumThreads(2)
     with sync_playwright() as p:
         before = render(args, p, sites, True)
