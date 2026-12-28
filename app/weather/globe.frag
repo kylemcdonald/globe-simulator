@@ -14,7 +14,8 @@ uniform vec3 sun;
 uniform vec2 size,offsetKm;
 uniform float pixel, generation;
 uniform vec3 slots[32];
-uniform int mode;
+uniform int mode,isolate;
+uniform float lag;
 uniform vec2 shift;
 const float PI=3.14159265359;
 const float R=6371.;
@@ -43,19 +44,20 @@ float ready(ivec2 cell,int start) {
     return all(equal(ivec2(meta.xy),cell))?meta.z:0.;
 }
 vec4 finer(vec2 uv,vec4 old,int count,int start,float weight) {
+    int base=start==32 ? 0 : start;
     vec2 p=uv*float(count);
     ivec2 cell=ivec2(floor(p));
-    int id=start+4*(cell.y&3)+(cell.x&3);
+    int id=base+4*(cell.y&3)+(cell.x&3);
     vec3 meta=slots[id];
     if(meta.z<=0. || any(notEqual(ivec2(meta.xy),cell)))return old;
     vec2 f=fract(p);
     vec2 coord=(f*678.+4.)/686.;
     float mixIn=meta.z;
-    if(f.x<.12)mixIn=min(mixIn,ready(cell-ivec2(1,0),start)+smoothstep(0.,.12,f.x));
-    if(f.y<.12)mixIn=min(mixIn,ready(cell-ivec2(0,1),start)+smoothstep(0.,.12,f.y));
-    if(f.x>.88)mixIn=min(mixIn,ready(cell+ivec2(1,0),start)+smoothstep(0.,.12,1.-f.x));
-    if(f.y>.88)mixIn=min(mixIn,ready(cell+ivec2(0,1),start)+smoothstep(0.,.12,1.-f.y));
-    vec4 tile=textureLod(tiles,vec3(coord,float(id)),0.);
+    if(f.x<.12)mixIn=min(mixIn,ready(cell-ivec2(1,0),base)+smoothstep(0.,.12,f.x));
+    if(f.y<.12)mixIn=min(mixIn,ready(cell-ivec2(0,1),base)+smoothstep(0.,.12,f.y));
+    if(f.x>.88)mixIn=min(mixIn,ready(cell+ivec2(1,0),base)+smoothstep(0.,.12,1.-f.x));
+    if(f.y>.88)mixIn=min(mixIn,ready(cell+ivec2(0,1),base)+smoothstep(0.,.12,1.-f.y));
+    vec4 tile=textureLod(tiles,vec3(coord,float(id+start-base)),0.);
     return mix(old,tile,weight*mixIn);
 }
 
@@ -89,40 +91,120 @@ vec4 neighborhood(vec2 uv,float foot,float mean) {
     return vec4(dot(ring,vec4(.25)),.72*localContrast(mean,ring),ring.xz-ring.yw);
 }
 
-vec3 caps(vec2 p,vec2 light,vec2 warp,vec2 fine,float foot,bool deck,float large,vec2 axis) {
-    if(deck)return marineBank(p,light,warp,fine,foot,large,.23*cellAxis(axis,.004));
-    return billows(p,light,warp,fine,foot,false,vec2(0.));
-}
-
-vec3 cloudCaps(vec3 p,vec3 light,vec3 w,vec3 warp,vec3 fine,float foot,bool deck,float large,vec3 axis) {
+vec3 cloudCaps(vec3 p,vec3 light,vec3 w,vec3 warp,vec3 fine,float foot) {
     vec3 cap=vec3(0.);
-    if(w.x>.001)cap+=w.x*caps(p.yz,light.yz,warp.yz,fine.yz,foot,deck,large,axis.yz);
-    if(w.y>.001)cap+=w.y*caps(p.zx,light.zx,warp.zx,fine.zx,foot,deck,large,axis.zx);
-    if(w.z>.001)cap+=w.z*caps(p.xy,light.xy,warp.xy,fine.xy,foot,deck,large,axis.xy);
+    if(w.x>.001)cap+=w.x*billows(p.yz,light.yz,warp.yz,fine.yz,foot,false,vec2(0.));
+    if(w.y>.001)cap+=w.y*billows(p.zx,light.zx,warp.zx,fine.zx,foot,false,vec2(0.));
+    if(w.z>.001)cap+=w.z*billows(p.xy,light.xy,warp.xy,fine.xy,foot,false,vec2(0.));
     return cap/max(.98,w.x+w.y+w.z);
 }
 
-// Orient thin ice by the visible brightness gradient on a fixed lattice
-// in the ABI image plane. Blend overlapping fields rather than rotating
-// coordinates continuously, which compresses the strands at turns.
-float iceStrands(vec2 uv,float foot) {
-    vec2 km=(uv-.5)*10848.;
-    vec2 tile=floor(km/12.);
-    vec2 f=smoothstep(vec2(0.),vec2(1.),fract(km/12.));
-    float density=0.;
-    for(int j=0;j<2;j++)for(int i=0;i<2;i++){
-        vec2 k=vec2(i,j);
-        vec2 center=(tile+k)*12.;
-        vec2 u=.5+center/10848.;
-        vec2 d=vec2(4./10848.,0.);
-        vec2 grad=vec2(textureLod(disk,u+d,0.).g-textureLod(disk,u-d,0.).g,
-                       textureLod(disk,u+d.yx,0.).g-textureLod(disk,u-d.yx,0.).g);
-        float strength=length(grad);
-        vec2 dir=vec2(grad.y,-grad.x)/max(.001,strength);
-        vec2 w=mix(1.-f,f,k);
-        density+=w.x*w.y*smoothstep(.001,.063,strength)*fibers(km-center+shift,dir,foot,0.);
+// 2 km ABI grid. Red stores sqrt(B04), green sqrt(B05), blue and
+// alpha the displacement of the cirrus-band signal over ten minutes.
+vec4 strata(vec2 uv) {
+    return finer(uv,vec4(0.,0.,128./255.,128./255.),8,32,1.);
+}
+
+vec2 motion(vec4 data) {
+    return (data.ba*255.-128.)*.125;
+}
+
+// Empirical display opacity. A faint return should transmit the lower
+// cloud almost entirely. Deep anvils approach opaque white.
+float transmissionLoss(float cirrus) {
+    return ramp(.04,.121,cirrus)*sat(cirrus*(.694+.567*cirrus));
+}
+
+// Integrate noise along the local flow. Sampling from fixed coordinates
+// keeps the strands continuous where the motion curves.
+float brushed(vec2 p,vec2 dir,float km) {
+    float value=0.;
+    for(int j=-4;j<=4;j++) {
+        float t=float(j)*.25;
+        vec2 q=p+km*t*dir;
+        value+=(1.-.75*t*t)*swell(vec3(q*1.92,19.));
     }
-    return density;
+    return .253*value;
+}
+
+// Solve for the underlying brightness at the original viewing angle.
+// B05 helps retain bright low cloud where the visible band sees both
+// decks. No lower structure can be recovered inside an opaque anvil.
+void lowerLayer(inout vec4 met,inout float ice,inout float mask,vec4 data,float weight) {
+    float a=transmissionLoss(data.r);
+    float b=weight*ramp(.042,.125,data.r);
+    float water=max(.145,(met.g-.825*a)/max(.17,1.-a));
+    water+=.065*ramp(.055,.235,met.r-data.r-.15)*ramp(.055,.22,met.b);
+    float support=ramp(.027,.173,data.g-.54*data.r);
+    float beneath=mix(.149,water,.14+.86*support);
+    float scattered=ramp(.04,.112,data.r)*(1.-ramp(.29,.52,data.r))
+             *ramp(.041,.128,met.b)*ramp(.026,.117,data.g-.50*data.r);
+    beneath+=.029*scattered;
+    met.a=mix(met.a,.593,scattered*b);
+    met.b=max(met.b,.277*scattered*b);
+    beneath=mix(beneath,.16,ramp(.27,.56,data.r));
+    met.g=mix(met.g,beneath,b);
+    met.b*=1.-b*(1.-support)*.69;
+    ice*=1.-weight*ramp(.013,.075,data.r);
+    mask=mix(mask,ramp(.26,.63,beneath),b);
+}
+
+float upperLayer(vec3 n,vec2 uv,float foot) {
+    // Intersect the line of sight at the high layer, including its parallax.
+    vec2 probe=goes(n*(1.+9.8/R)).xy;
+    vec2 at=probe-lag*motion(strata(probe))/5424.;
+    float height=textureLod(thermal,at,0.).b*18.;
+    float h=mix(9.4,clamp(height,9.4,13.),ramp(9.,11.,height));
+    vec2 lifted=goes(n*(1.+h/R)).xy;
+    vec2 src=lifted-lag*motion(strata(at))/5424.;
+    vec4 sampleHigh=strata(src);
+    float center=sampleHigh.r;
+    if(center<.007)return 0.;
+    float alpha=transmissionLoss(center);
+    float visible=abi(src,foot).r;
+    float local=max(.0,visible-.18);
+    alpha+=.45*(local/.82-alpha)*ramp(.36,.74,center);
+    vec2 km=(uv-.5)*10848.+shift;
+    vec2 wind=motion(sampleHigh);
+    vec2 d=vec2(3.6/10848.,0.);
+    vec4 ring=vec4(strata(src+d).r,strata(src-d).r,strata(src+d.yx).r,strata(src-d.yx).r);
+    vec2 grad=ring.xz-ring.yw;
+    float edge=length(grad);
+    vec2 dir=wind/max(.56,length(wind));
+    dir=mix(vec2(1.,0.),dir,ramp(.055,.62,length(wind)));
+    vec2 bend=vec2(swell(vec3(.41*km,6.)),swell(vec3(.44*km,12.)));
+    km+=.11*bend;
+    float thread=brushed(km,dir,1.38);
+    float body=.69*swell(vec3(.74*km,6.))+.51*swell(vec3(1.40*km,9.));
+    float puff=.54*swell(vec3(km*2.65,11.))+.39*swell(vec3(km*6.4,13.));
+    float opaque=ramp(.41,.83,alpha);
+    float streak=.023*thread+.018*body+.014*puff;
+    float envelope=alpha*(1.-.82*alpha);
+    float opacity=alpha+envelope*streak;
+    opacity+=min(.27,edge)*(.078*body+.084*puff+.042*thread);
+    // The outer strands of a small outflow fan away from a compact source.
+    vec2 e=vec2(7./10848.,0.);
+    float surround=.25*(strata(src+e).r+strata(src-e).r+strata(src+e.yx).r+strata(src-e.yx).r);
+    float smallPlume=(1.-ramp(.106,.32,surround))*ramp(1.2,4.,length(wind));
+    smallPlume*=ramp(.008,.077,center);
+    if(smallPlume>.001) {
+        vec2 flank=grad/max(.16,length(grad));
+        vec2 axis=dir-.78*flank;
+        vec2 ray=axis/max(.24,length(axis));
+        float sharp=brushed(1.34*km,ray,1.13);
+        float trail=0.;
+        for(int j=1;j<=3;j++) {
+            vec2 sampleUV=src-float(j)*ray*(2.1/10848.);
+            trail=max(trail,strata(sampleUV).r*(1.-.21*float(j)));
+        }
+        float strand=.54*sharp+.29*brushed(km*2.3,ray,1.24)+.26*thread;
+        float plume=opacity*(.74+.265*strand+.069*body)
+                   +.094*ramp(.06,.36,trail)*ramp(-.42,1.28,strand);
+        opacity=mix(opacity,plume,smallPlume);
+    }
+    opacity+=opaque*(.015*body+.020*puff+.018);
+    opacity*=.94+.06*ramp(.25,.49,alpha);
+    return sat(opacity);
 }
 
 float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,vec2 uv) {
@@ -153,11 +235,6 @@ float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,vec
     vec4 local=textureLod(thermal,uv,0.);
     float height=local.b*18.;
     vec4 shapes=cloudForms(mean,sigma,skew,ice,cover,height,context.y)*(1.-coarse);
-    // A warm, dense bank can still be visible under the ice signature.
-    // The globe tiles omit shortwave reflectance, so limit the weight.
-    float below=ice*(1.-ramp(.19,.38,local.r))*ramp(.52,.83,cover)
-               *(1.-ramp(-.19,.034,skew))*(1.-ramp(.03,.055,sigma));
-    shapes.y=max(shapes.y,.51*below*(1.-coarse));
     // Maintain rounded tops through the center of dense, isolated banks.
     float capWeight=ramp(.39,.61,mean)*ramp(.015,.034,sigma)*(1.-ramp(.61,.74,vicinity))
                    *(1.-ice)*(1.-coarse)*(1.-shapes.y);
@@ -174,41 +251,55 @@ float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,vec
     vec3 dir=sun-dot(p/R,sun)*p/R;
     dir/=max(.35,length(dir));
     if(shapes.x>.001) {
-        vec3 cap=cloudCaps(q,dir,w,warp,patches.yzw,foot,false,0.,vec3(0.));
+        vec3 cap=cloudCaps(q,dir,w,warp,patches.yzw,foot);
         float y=roundedLight(mean,body,small,cap,lum);
         lum=mix(lum,y,fine*shapes.x);
     }
     if(shapes.y>.001) {
-        // Lift the ABI east/south gradient into Earth coordinates, then
-        // follow its contour in the local tangent plane.
-        vec3 grad=vec3(.68199836,-.73135370,0.)*context.z-vec3(0.,0.,context.w);
-        vec3 along=cross(p/R,grad);
-        float large=max(largeCells(height,skew),.70*ice);
-        vec3 cap=cloudCaps(q,dir,w,warp,patches.yzw,foot,true,large,along);
-        lum=mix(lum,bankLight(mean,sigma,body,small,cap,large),fine*shapes.y);
+        // Continuous overlapping swells avoid a network of dark cell edges.
+        vec3 q0=q+.072*warp+.035*patches.yzw;
+        float m=.56*swell(q0*1.92)+.44*swell(q0.yzx*3.89)+.27*swell(q0.zxy*7.4);
+        float side=m-.65*swell((q0+.12*dir)*1.92);
+        float cap=mean-.031+(.055+1.17*sigma)*(.84*body+.71*m+.21*side+.66*small);
+        lum=mix(lum,cap,fine*shapes.y);
     }
     if(shapes.w>.001) {
         float sunlit=smallCumulus(mean,sigma,cover,.88*cluster,.82*small,.715*mix(q,pos,.19),lum);
         lum=mix(lum,sunlit,.925*fine*shapes.w);
     }
-    if(shapes.z>.001) {
-        float thread=iceStrands(uv,foot);
-        float veil=mean+(.012+.63*sigma)*thread+.005*body+shapes.y*(lum-mean);
-        lum=mix(lum,max(.136,veil),fine*shapes.z);
+    // Low isolated piles have gradual, sun-facing lobes across the whole top.
+    float scatter=ramp(.17,.314,mean)*(1.-ramp(.62,.83,mean))*(1.-ramp(1.,2.65,height))
+                  *(1.-ice)*(1.-coarse)*(1.-ramp(.27,.51,vicinity));
+    if(scatter>.001) {
+        vec3 p0=q+.083*warp+.018*patches.yzw;
+        float mass=.68*cluster+.48*swell(p0*2.22)+.27*swell(p0.yzx*5.67)+.28*small;
+        float soft=mean+(.071+.94*sigma)*mass+.039*small;
+        float slope=mass-.62*swell((p0+dir*.23)*.81);
+        soft=.138+.704*ramp(.165,.906,soft)+.041*slope;
+        lum=mix(lum,soft,.91*fine*scatter);
     }
-    // High ice can sit above a lower, broken cloud layer.
-    // Keep its faster spatial variation under dense or textured ice, and
-    // fade it out along translucent filaments and over rounded water tops.
-    float mixed=ice*edge*(1.-shapes.z)*ramp(.21,.44,mean)*(1.-ramp(.80,1.,mean));
-    if(mixed>.001) {
-        vec3 puff=q+.084*warp+.018*patches.yzw;
-        float tufts=.73*swell(puff*1.72)+.51*swell(puff.yzx*3.44);
-        float face=tufts-.7*swell((puff+dir*.42)*1.72);
-        float variation=.076*tufts+.029*face+.044*small+.023*swell(puff.zxy*5.1);
-        lum+=fine*mixed*(1.-shapes.y)*(variation+.031);
+    // Elongated translucent clouds can be low. Preserve the red-band
+    // filaments even where the ice retrieval is weak.
+    float linear=ramp(.48,1.36,height)*(1.-ramp(2.72,3.83,height))*(1.-ramp(.041,.076,sigma))*(1.-ice)
+                *ramp(.185,.34,met.r)*(1.-ramp(.64,.91,met.r))*(1.-coarse);
+    if(linear>.001){
+        vec2 along=vec2(context.w,-context.z)/max(.031,length(context.zw));
+        vec2 plane=(uv-.5)*10848.+shift;
+        float wisp=.84*brushed(plane,along,1.08)+.36*brushed(plane*2.56,along,1.10);
+        float sheet=.39*mean+.61*(met.r-.037)+(.020+.34*sigma)*wisp
+                    +.37*sigma*cluster+.43*sigma*small;
+        lum=mix(lum,sheet,.94*linear*fine);
     }
-    float side=(swell(pos*.81)-swell((pos+.46*sun)*.81))*.066;
-    return lum+side*fine*ramp(.22,.47,lum)*(1.-ice*.76)*(1.-shapes.x-shapes.y)*(1.-shapes.z);
+    float through=ramp(3.,6.0,height)*ramp(.009,.037,sigma)*(1.-ramp(.26,.5,mean))*(1.-ice)*(1.-coarse);
+    if(through>.001) {
+        vec3 drift=q+.04*warp+.012*patches.yzw;
+        float mass=.73*swell(drift*2.23)+.49*swell(drift*4.11)+.28*swell(drift*7.7)+.16*small;
+        float tuft=ramp(.69,2.20,mass+.69*cluster+3.10*(mean-.21));
+        float sunlit=max(.15,lum-.072*through)+(.282+.044*small)*tuft;
+        lum=mix(lum,min(.846,sunlit),through*fine);
+    }
+    float side=(swell(pos*.81)-swell((pos+.46*sun)*.81))*.061;
+    return lum+side*fine*ramp(.22,.47,lum)*(1.-ice*.76)*(1.-shapes.x-shapes.y);
 }
 
 vec3 space(vec2 frag,float r) {
@@ -266,19 +357,35 @@ void main() {
     float distant=mix(other.r,measured,g);
     float fine=1.-ramp(.36,1.97,foot);
     float level=mix(.13+.87*distant,met.g,fine*.96);
+    float separate=g*day*(1.-ramp(.27,1.05,foot))*generation;
+    float upper=0.;
+    if(separate>.001){
+        vec4 bands=strata(fixedGrid.xy);
+        float before=met.g;
+        lowerLayer(met,ice,mask,bands,separate);
+        level+=met.g-before;
+        float fog=separate*ramp(.060,.14,bands.r)*(1.-ramp(.27,.44,bands.r));
+        met.b+=.028*fog*ramp(.08,.20,bands.g-.53*bands.r);
+        met.a=mix(met.a,.595,fog*(1.-ramp(.39,.66,met.g)));
+        if(isolate!=1)upper=upperLayer(n,fixedGrid.xy,foot)*separate;
+    }
     float synthetic=0.;
     if(generation>.001 && foot<5.){
         float y=formation(n*R,foot,met,ice,mask,1.-g*day,fixedGrid.xy);
         synthetic=generation*(y-met.g);
     }
     float y=clamp(level+synthetic,.09,1.);
+    if(isolate==2 && generation>.001)y=.148;
     float opacity=sat((y-.148)/.852);
     float zoom=1.-ramp(.18,6.,foot);
     // Daylight color composite on the Earth albedo map. Closer to the
     // surface, transition to the marine palette used by the reference study.
     float h=pow(max(0.,dot(n,normalize(axes[2]+sun))),265.);
-    vec3 ocean=mix(vec3(.023,.090,.172),vec3(.168,.185,.228),zoom);
+    vec3 ocean=mix(vec3(.023,.090,.172),vec3(.17,.188,.231),zoom);
     ocean+=vec3(.11,.127,.14)*h*(1.-.77*zoom);
+    // Broader sun glint from wave facets, strongest over clear ocean.
+    float glint=pow(max(.0,dot(n,normalize(axes[2]+sun))),28.);
+    ocean+=glint*zoom*vec3(.069,.056,.037);
     ocean+=max(vec3(0.),ground-vec3(.14,.25,.48))*vec3(.26,.42,.31);
     vec3 land=ground*vec3(.85,.86,.86)*(1.+.47*dot(props.rg-.5,vec2(.56,-.83)));
     vec3 base=mix(land,ocean,sea);
@@ -298,9 +405,11 @@ void main() {
     vec2 light=vec2(dot(sun,axes[0]),dot(sun,axes[1]));
     float ridge=dot(light,gradient)/max(.033,foot);
     float height=mix(1.4+ice*7.,max(.35,aux.b*18.),g);
+    height=mix(height,1.33,separate*ramp(.06,.23,upper));
     vec3 sunward=normalize(n+(sun-n*mu)*min(.004,height/(R*max(.3,mu))));
     vec3 shadowUV=goes(sunward);
     float up=abi(shadowUV.xy,foot).g;
+    if(separate>.001)up-=separate*.81*transmissionLoss(strata(shadowUV.xy).r);
     float shade=g*day*ramp(.21,.76,up)*(1.-ramp(.15,.58,y));
     if(foot<.24 && generation*day*g>.01 && y<.64) {
         // Keep small shadows attached to the same procedurally generated cloud.
@@ -310,6 +419,7 @@ void main() {
         vec2 st=goes(lowSun).xy;
         vec4 above=abi(st,foot);
         vec4 properties=textureLod(thermal,st,0.);
+        lowerLayer(above,properties.a,properties.g,strata(st),separate);
         float weight=ramp(.148,.195,above.g)*(1.-ramp(.27,.74,properties.a));
         float mixIn=(1.-ramp(.045,.24,foot))*generation*day*g;
         float local=0.;
@@ -319,8 +429,17 @@ void main() {
         }
         shade=mix(shade,max(.68*local,.40*shade),mixIn*(1.-ramp(.43,.64,y))*(1.-ice));
     }
-    base*=1.-.63*shade;
-    if (foot<1. && day>.01 && generation>.01){
+    if(foot<1.05 && separate>.001 && isolate!=1){
+        vec3 uplift=normalize(n+(sun-n*mu)*11./(R*max(.3,mu)));
+        vec2 sunUV=goes(uplift*(1.+10./R)).xy;
+        float lightBlock=strata(sunUV-lag*motion(strata(sunUV))/5424.).r;
+        float shadow=ramp(.32,.84,lightBlock);
+        shade=mix(shade,.8*shadow,separate*ramp(.09,.31,lightBlock));
+        shade=max(.90*shadow*separate,shade*(1.-.83*ramp(.02,.17,upper)));
+    }
+    if(isolate==2 && generation>.001)shade=0.;
+    base*=1.-.72*shade;
+    if (foot<1. && day>.01 && generation>.01 && isolate!=2){
         vec3 lightDir=sun-n*mu;
         vec2 uvA=goes(normalize(n+lightDir*.0010)).xy;
         vec2 delta=uvA-fixedGrid.xy;
@@ -332,9 +451,12 @@ void main() {
         base*=1.-.14*edge*ramp(.38,.72,ahead)*(1.-ramp(.16,.42,y));
     }
     vec3 rgb=mix(base,white,opacity);
-    rgb-=.053*clamp(ridge,-1.,1.)*ramp(.14,.55,y);
+    ridge=ridge*inversesqrt(1.+ridge*ridge);
+    rgb-=.039*ridge*ramp(.14,.55,y);
     // Warm sunlit slopes and blue diffuse skylight in shaded folds.
     rgb+=vec3(-.055,-.011,.047)*clamp(ridge,-1.,1.)*ramp(.24,.62,y);
+    // Composite cloud radiance from the two heights in back-to-front order.
+    rgb=mix(rgb,vec3(.979,.98,.998),upper);
     // Night coverage remains legible in cool reflected light.
     float sunlight=ramp(-.20,.38,mu);
     vec3 ambient=mix(vec3(.44,.54,.69),vec3(1.),sunlight);

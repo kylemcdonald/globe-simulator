@@ -133,15 +133,25 @@ export async function engine(canvas, refresh, stage) {
   gl.texImage3D(gl.TEXTURE_3D, 0, gl.R8, 64, 64, 64, 0, gl.RED, gl.UNSIGNED_BYTE, bytes)
   const side = settings.tile + 2 * settings.gutter
   texture('tiles', 8, arr, false)
-  gl.texStorage3D(arr, 1, gl.RGBA8, side, side, 32)
+  // The 2 km layer fields travel with the 8 × 8 level. They reuse its
+  // residency, gutters and fade weights in the final sixteen slices.
+  gl.texStorage3D(arr, 1, gl.RGBA8, side, side, 48)
   const [longitude, decl] = settings.sun
   const sun = [cos(longitude) * cos(decl), sin(longitude) * cos(decl), sin(decl)]
   gl.uniform3fv(loc('sun'), sun)
   const uniforms = Object.fromEntries(
-    ['mode', 'axes', 'pixel', 'size', 'generation', 'slots[0]', 'shift', 'offsetKm'].map((x) => [
-      x,
-      loc(x),
-    ]),
+    [
+      'mode',
+      'axes',
+      'pixel',
+      'size',
+      'generation',
+      'slots[0]',
+      'shift',
+      'offsetKm',
+      'lag',
+      'isolate',
+    ].map((x) => [x, loc(x)]),
   )
   if (gl.getError()) throw Error('Could not allocate weather textures.')
   const slots = Array(32).fill(null)
@@ -161,11 +171,26 @@ export async function engine(canvas, refresh, stage) {
         continue
       const ctrl = new AbortController()
       requests.set(key, ctrl)
-      data(key, side, ctrl.signal)
-        .then((a) => {
+      const load = (name) => data(name, side, ctrl.signal)
+      Promise.all([load(key), job.slot < 16 ? load(`layers-${job.x}-${job.y}`) : null])
+        .then(([a, layers]) => {
           if (!wanted.has(key)) return
           gl.activeTexture(gl.TEXTURE8)
           gl.texSubImage3D(arr, 0, 0, 0, job.slot, side, side, 1, gl.RGBA, gl.UNSIGNED_BYTE, a)
+          if (layers)
+            gl.texSubImage3D(
+              arr,
+              0,
+              0,
+              0,
+              job.slot + 32,
+              side,
+              side,
+              1,
+              gl.RGBA,
+              gl.UNSIGNED_BYTE,
+              layers,
+            )
           slots[job.slot] = { ...job, key, time: performance.now() }
           failed.delete(key)
         })
@@ -213,7 +238,7 @@ export async function engine(canvas, refresh, stage) {
     for (const [k, c] of requests) if (!wanted.has(k)) c.abort()
     pump()
   }
-  function draw({ lon, lat, span, mode, detail, seed, east = 0, north = 0 }) {
+  function draw({ lon, lat, span, mode, detail, seed, east = 0, north = 0, lag = 0, isolate = 0 }) {
     const p = project(lon, lat)
     const axes = basis(lon, lat)
     const px = span / canvas.height
@@ -236,6 +261,8 @@ export async function engine(canvas, refresh, stage) {
     gl.uniform1f(uniforms.generation, detail)
     gl.uniform2f(uniforms.shift, seed * 13.4, seed * 3.7)
     gl.uniform1i(uniforms.mode, mode)
+    gl.uniform1i(uniforms.isolate, isolate)
+    gl.uniform1f(uniforms.lag, clamp(lag / 600, 0, 1))
     gl.viewport(0, 0, canvas.width, canvas.height)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
     const w = clamp(Math.floor(((lon + 180) / 360) * 4096), 0, 4095)

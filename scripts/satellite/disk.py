@@ -14,7 +14,7 @@ import h5py
 import numpy as np
 import requests
 import torch
-from download import BANDS, PRODUCTS, ROOT
+from download import BANDS, BUCKET, PRODUCTS, ROOT
 from fields import blur, fill
 from learn import features, load_model
 from pyproj import Transformer
@@ -68,6 +68,17 @@ def get(item):
             if attempt == 3:
                 raise
             time.sleep(2**attempt)
+
+
+def download_cirrus():
+    # Consecutive scan at 20:30 UTC, 10 minutes after the reference scan.
+    get(
+        (
+            "B04next",
+            BUCKET + "ABI-L2-CMIPF/2025/069/20/"
+            "OR_ABI-L2-CMIPF-M6C04_G18_s20250692030216_e20250692039524_c20250692039595.nc",
+        )
+    )
 
 
 def download():
@@ -354,6 +365,46 @@ def build(gfs):
     dest.flush()
 
 
+def layer_tiles():
+    """Track high cloud separately from the visible field used by the low clouds."""
+
+    # The timing and projection match the neighboring B02 scan. B04 measures
+    # reflected light above most water vapor. Its motion can differ markedly
+    # from the movement of the visible texture below.
+    def cirrus(key):
+        a = scan(key)
+        np.nan_to_num(a, copy=False)
+        return np.uint8(255 * np.sqrt(np.clip((a - 0.001) / 0.60, 0, 1)))
+
+    first, second = cirrus("B04"), cirrus("B04next")
+    motion = cv2.calcOpticalFlowFarneback(
+        first, second, None, 0.5, 4, 13, 5, 5, 1.25, 0
+    )
+    # Pixels per ten minutes in the 2 km fixed grid. A smooth field keeps
+    # the drifting upper layer continuous as the observer pans.
+    motion = blur(motion, 1.75)
+    motion = np.uint8(np.clip(np.rint(motion * 8) + 128, 0, 255))
+    short = scan("B05")
+    np.nan_to_num(short, copy=False)
+    short = cv2.resize(short, first.shape, interpolation=cv2.INTER_AREA)
+    short = np.uint8(255 * np.sqrt(np.clip(short, 0, 1)))
+    image = np.dstack((first, short, motion))
+    with ThreadPoolExecutor(4) as pool:
+        list(
+            pool.map(
+                lambda xy: write_tile(image, "layers", *xy),
+                [(x, y) for y in range(8) for x in range(8)],
+            )
+        )
+
+
+def write_tile(img, level, i, j):
+    span = np.arange(-BORDER, TILE + BORDER)
+    r = (span + j * TILE).clip(0, len(img) - 1)
+    c = (span + i * TILE).clip(0, len(img) - 1)
+    write(f"{level}-{i}-{j}", img[r[:, None], c[None, :]])
+
+
 def pyramid():
     src = np.load(OUT / "native.npy", mmap_mode="r")
     write("disk", cv2.resize(src, (2712, 2712), interpolation=cv2.INTER_AREA))
@@ -365,12 +416,7 @@ def pyramid():
         )
 
         def one(ij, img=img, count=count):
-            i, j = ij
-            a, b = i * TILE, j * TILE
-            span = np.arange(-BORDER, TILE + BORDER)
-            r = (span + b).clip(0, len(img) - 1)
-            c = (span + a).clip(0, len(img) - 1)
-            write(f"{count}-{i}-{j}", img[r[:, None], c[None, :]])
+            write_tile(img, count, *ij)
 
         with ThreadPoolExecutor(5) as pool:
             list(pool.map(one, [(x, y) for x in range(count) for y in range(count)]))
@@ -390,13 +436,24 @@ def pyramid():
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--pyramid-only", action="store_true")
+    p.add_argument(
+        "--layers-only",
+        action="store_true",
+        help="Regenerate the 2 km layer tiles from the existing scans",
+    )
     args = p.parse_args()
     cv2.setNumThreads(3)
     torch.set_num_threads(4)
     PUBLIC.mkdir(exist_ok=True, parents=True)
+    if args.layers_only:
+        download_cirrus()
+        layer_tiles()
+        sys.exit(0)
     if not args.pyramid_only:
         download()
         gfs = weather()
         background(gfs)
         build(gfs)
+    download_cirrus()
+    layer_tiles()
     pyramid()

@@ -419,3 +419,31 @@
     font-size: 13px;
   }
 }
+#altitudes button[aria-pressed='true'] {
+  color: #091b19;
+  background: #a7f3d5;
+}
+@media (max-width: 500px), (max-height: 550px) {
+  .pairTools {
+    gap: 5px;
+  }
+  .pairTools button,
+  #pairSeed {
+    padding-inline: 7px;
+    font-size: 12px;
+  }
+  #fullPass {
+    min-width: 54px;
+  }
+  #closer,
+  #wider {
+    min-width: 25px;
+    font-size: 18px;
+  }
+}
+@media (max-width: 360px) {
+  .pairTools button,
+  #pairSeed {
+    padding-inline: 4px;
+  }
+}

@@ -1,5 +1,5 @@
-import { comparisons } from './compare.js?v=2'
-import { basis, clamp, D, dot, engine, R } from './engine.js?v=2'
+import { comparisons } from './compare.js?v=3'
+import { basis, clamp, D, dot, engine, R } from './engine.js?v=3'
 
 const $ = (id) => document.getElementById(id)
 const canvas = $('atlas'),
@@ -21,6 +21,7 @@ const places = [
   ['Across the date line', 178.6, 39.3, 2600, 'North Pacific'],
   ['Earth at night', 19, 23, 12300, 'Africa & Europe'],
   ['The Arctic', -33, 85.5, 4500, 'Polar forecast'],
+  ['Hawaiʻi', -154.28, 19.35, 150, 'East of the Big Island'],
 ]
 const params = new URLSearchParams(location.search)
 function read(name, fallback) {

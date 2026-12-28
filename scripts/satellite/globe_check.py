@@ -23,7 +23,7 @@ def run(page, url):
         name = urlsplit(response.url).path.split("/")[-1]
         if name in ("globe.frag", "detail.glsl"):
             shader_requests[name] = response.request.all_headers().get("cache-control")
-        if name.startswith(("32-", "8-")) and response.status == 200:
+        if name.startswith(("32-", "8-", "layers-")) and response.status == 200:
             tiles.add(name.split("-")[0])
 
     page.on("response", record)
@@ -84,7 +84,7 @@ def run(page, url):
     idle()
     page.click("#dive")
     location = idle()
-    assert location["km"] == 24 and {"8", "32"} <= tiles, (location, tiles)
+    assert location["km"] == 24 and {"8", "32", "layers"} <= tiles, (location, tiles)
     assert page.inner_text("#kind") == "Procedural detail"
     assert "matched" in page.get_attribute("#compare", "class")
     first = shot()
@@ -158,7 +158,7 @@ def comparisons(page):
     def settled():
         page.wait_for_selector("#observation:visible")
         page.wait_for_function(
-            """() => /Simulation|Smooth model/.test(document.querySelector('#modelLabel').textContent)"""
+            """() => /Simulation|Smooth model|Low clouds|High ice/.test(document.querySelector('#modelLabel').textContent)"""
         )
         page.wait_for_timeout(710)
         assert page.evaluate("""() => {
@@ -175,7 +175,13 @@ def comparisons(page):
     page.click("#compare")
     state = settled()
     assert state["compare"] == "descent" and float(state["km"]) == 24
-    for selector in ["#modelPane", "#observedPane", "#pairSeed", "#backToGlobe"]:
+    for selector in [
+        "#modelPane",
+        "#observedPane",
+        "#altitudes",
+        "#pairSeed",
+        "#backToGlobe",
+    ]:
         box = page.locator(selector).bounding_box()
         assert (
             box["x"] >= 0
@@ -231,6 +237,24 @@ def comparisons(page):
             page.click("#nextPass")
         seen.add(settled()["compare"])
     assert len(seen) == 9
+    page.click("#pickPass")
+    page.click("#passGrid [value=plume]")
+    settled()
+    combined, reference = frames()
+    page.click("#altitudes [value=low]")
+    assert settled()["altitude"] == "low"
+    low, ref = frames()
+    assert combined != low and reference == ref
+    page.click("#altitudes [value=high]")
+    assert settled()["altitude"] == "high"
+    high, ref = frames()
+    assert high not in (low, combined) and reference == ref
+    page.reload()
+    assert settled()["altitude"] == "high"
+    assert page.get_attribute("#altitudes [value=high]", "aria-pressed") == "true"
+    page.click("#altitudes [value=both]")
+    assert "altitude" not in settled()
+    assert frames() == [combined, reference]
     print(
         "All nine globe comparisons, mobile controls, seed isolation, synchronized pan and URL restoration passed."
     )

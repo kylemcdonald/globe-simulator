@@ -28,8 +28,8 @@ RENDER = """async pixels=>{
   let camera,weather
   function paint(){window.statusNow=weather.draw(camera)}
   weather=await engine(c,()=>requestAnimationFrame(paint),()=>{})
-  window.showPass=({lat,lon,width})=>{
-    camera={lat,lon,span:width,mode:0,detail:1,seed:1}
+  window.showPass=({lat,lon,width,lag,east=0,north=0,isolate=0})=>{
+    camera={lat,lon,span:width,mode:0,detail:1,seed:1,lag,east,north,isolate}
     paint()
   }
   window.savePass=seed=>{

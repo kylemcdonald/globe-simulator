@@ -9,8 +9,8 @@
     <link rel="icon" href="../mark.svg" />
     <link rel="preload" href="../assets/inter.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="weather.css?v=2" />
-    <link rel="stylesheet" href="compare.css?v=2" />
-    <script type="module" src="main.js?v=2"></script>
+    <link rel="stylesheet" href="compare.css?v=3" />
+    <script type="module" src="main.js?v=3"></script>
   </head>
   <body>
     <main>
@@ -153,6 +153,17 @@
               <button id="fullPass" title="Show the entire 48 km square"></button>
               <button id="closer" aria-label="Zoom both images in">+</button>
             </div>
+            <div class="glass switches" id="altitudes" role="group" aria-label="Simulated cloud layers">
+              <button value="both" aria-pressed="true" title="Combine the estimated cloud layers">
+                Both
+              </button>
+              <button value="low" aria-pressed="false" title="Show clouds below the high ice layer">
+                Low
+              </button>
+              <button value="high" aria-pressed="false" title="Show the estimated high ice layer">
+                High
+              </button>
+            </div>
             <div class="glass switches">
               <button id="pairDetail" aria-pressed="true">Detail</button>
               <button
@@ -231,8 +242,16 @@
           globe with nine 48 km squares over the South Pacific. Sentinel captured each within five
           minutes of the estimated local GOES scan. When you zoom into a saved location, the button opens
           that location directly. Zoom or pan either side. Differences include time and viewing angle.
-          The separate <a href="../cloud-lab/">Cloud lab</a> offers 48 regional comparisons with motion
-          and parallax correction.
+        </p>
+        <p>
+          Choose <b>Low</b> or <b>High</b> to inspect the simulated layers. <b>Both</b> shows cloud
+          beneath translucent ice. The upper layer uses the GOES cirrus band, estimated height and motion
+          between scans. In comparisons it drifts toward the Sentinel capture time. Lower clouds hidden
+          by thick ice are uncertain.
+        </p>
+        <p>
+          <a href="../cloud-lab/">Cloud lab</a> offers 51 regional comparisons, including
+          <a href="../cloud-lab/?scene=hawaii">three passes near Hawaiʻi</a> on other dates.
         </p>
         <p>
           Beyond the GOES limb,

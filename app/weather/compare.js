@@ -1,4 +1,4 @@
-import { basis, clamp, D, dot, R } from './engine.js?v=2'
+import { basis, clamp, D, dot, R } from './engine.js?v=3'
 
 const $ = (id) => document.getElementById(id)
 const url = (name) => new URL('./maps/passes/' + name, import.meta.url)
@@ -42,6 +42,8 @@ export function comparisons({ canvas, camera, fly, schedule, stop, leave }) {
     y = 0,
     span = 48,
     signature = ''
+  const altitudes = ['both', 'low', 'high']
+  let isolation = 0
   const ready = fetch(url('index.json'))
     .then((r) => {
       if (!r.ok) throw Error('Passes unavailable')
@@ -169,6 +171,7 @@ export function comparisons({ canvas, camera, fly, schedule, stop, leave }) {
   }
   function close() {
     Object.assign(camera, position(site, x, y), { span, mode: 0 })
+    isolation = 0
     site = photo = null
     ++load
     touches.clear()
@@ -198,6 +201,8 @@ export function comparisons({ canvas, camera, fly, schedule, stop, leave }) {
       seed: camera.seed,
       east: x,
       north: y,
+      lag: site.lag,
+      isolate: detail ? isolation : 0,
     })
     const key = [site.key, x, y, span, res].join()
     if (photo && key !== signature) {
@@ -222,7 +227,7 @@ export function comparisons({ canvas, camera, fly, schedule, stop, leave }) {
       : state.missing
         ? 'Overview only'
         : detail
-          ? 'Simulation'
+          ? ['Simulation', 'Low clouds', 'High ice'][isolation]
           : 'Smooth model'
     $('passPoint').textContent = coordinates(position(site, x, y))
     $('fullPass').textContent = Number(span.toFixed(1)) + ' km'
@@ -230,6 +235,9 @@ export function comparisons({ canvas, camera, fly, schedule, stop, leave }) {
     $('closer').disabled = span <= minimum
     $('pairDetail').setAttribute('aria-pressed', Boolean(detail))
     $('pairSeed').disabled = !detail
+    for (const b of $('altitudes').children) {
+      b.setAttribute('aria-pressed', detail && b.value === altitudes[isolation] ? 'true' : 'false')
+    }
     const km = span >= 36 ? 10 : span >= 18 ? 5 : span >= 8 ? 2 : span >= 4 ? 1 : 0.5
     for (const ruler of pair.querySelectorAll('.ruler')) {
       ruler.style.width = (100 * km) / span + '%'
@@ -306,6 +314,13 @@ export function comparisons({ canvas, camera, fly, schedule, stop, leave }) {
   $('closer').onclick = () => zoom(0.5)
   $('wider').onclick = () => zoom(2)
   $('fullPass').onclick = () => move(site.width, 0, 0)
+  for (const b of $('altitudes').children)
+    b.onclick = () => {
+      isolation = altitudes.indexOf(b.value)
+      camera.detail = 1
+      schedule()
+      canvas.focus()
+    }
   $('pairDetail').onclick = () => {
     camera.detail = 1 - camera.detail
     schedule()
@@ -327,12 +342,14 @@ export function comparisons({ canvas, camera, fly, schedule, stop, leave }) {
   async function restore(name, span, x, y) {
     await ready
     const s = sites.find((k) => k.key === name)
+    isolation = Math.max(0, altitudes.indexOf(new URLSearchParams(location.search).get('altitude')))
     if (s) open(s, span, x, y)
     else browse()
   }
   function params() {
     return {
       compare: site.key,
+      ...(isolation ? { altitude: altitudes[isolation] } : {}),
       km: span.toFixed(3),
       x: x.toFixed(4),
       y: y.toFixed(4),
