@@ -14,7 +14,7 @@ from playwright.sync_api import sync_playwright
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 from check import browser_options, launch
 
-BASELINE = "7977e6cb8b1264a28b0a48dbf2a20806660ebc68"
+BASELINE = "9da517f59f01b87fdce3bae4722dc4f85935223a"
 
 
 def install(args):

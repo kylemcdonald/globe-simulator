@@ -11,6 +11,7 @@ uniform highp sampler2D columns;
 uniform highp sampler2D residual;
 uniform vec3 seed;
 uniform vec3 light;
+uniform vec3 iceFlow;
 uniform vec2 center;
 uniform vec2 angles;
 uniform float widthKm;
@@ -53,7 +54,23 @@ float swell(vec3 p) {
     return (textureLod(field,(floor(v)+.5+f*f*(3.-2.*f))/64.,0.).r-.5)*5.28;
 }
 
-float luminance(vec2 p,float footprint,vec4 state,vec4 layer,out float v) {
+// A thin ice cloud can extend beyond the phase retrieval. Continue the
+// filament only where B04 and nearby ice both support the extension.
+vec3 formsAt(vec2 p,vec4 state,vec4 layer) {
+    float sigma=state.g*.20;
+    vec3 shapes=cloudForms(state.r,sigma,(state.a-.5)*4.,layer.b,layer.a,layer.r*18.);
+    if(state.r<.38 && sigma<.026 && shapes.z<.999) {
+        float band=lookup(3,p).r;
+        float near=max(lookup(1,p-3.*iceFlow.xy).b,lookup(1,p+3.*iceFlow.xy).b);
+        float far=max(lookup(1,p-6.*iceFlow.xy).b,lookup(1,p+6.*iceFlow.xy).b);
+        float tail=max(.94*near,.77*far)*smoothstep(.002,.012,band);
+        shapes.z=max(shapes.z,tail*(1.-smoothstep(.011,.026,sigma))*(1.-smoothstep(.24,.38,state.r)));
+    }
+    shapes.z*=.15+.85*smoothstep(.14,.53,iceFlow.z);
+    return shapes;
+}
+
+float luminance(vec2 p,float footprint,vec4 state,vec4 layer,vec3 shapes,out float v) {
     vec2 axis=lookup(2,p).xy*2.-1.;
     float sigma=state.g*.20;
     float skew=(state.a-.5)*4.;
@@ -62,16 +79,40 @@ float luminance(vec2 p,float footprint,vec4 state,vec4 layer,out float v) {
     vec2 oriented=mat2(axis.x,axis.y,axis.y,-axis.x)*drift.zw;
     vec3 pos=vec3(p+.16*drift.xy+.045*patches.yw+.13*oriented,12.+.19*drift.z);
     float body=.65*swell(pos*.81)+.57*swell(pos.yzx*1.53)+.39*swell(pos.zxy*3.30);
-    float deck=cellsInDeck(skew,layer.b,layer.a);
-    if(deck>.01){
-        float cell=clefts(pos.xy+.158*drift.xy+.056*patches.zw+.064*noise3(vec3(p*2.1,33.)).xy,footprint,seed.zx);
-        body=mix(body,.34*body+1.35*cell,deck);
-    }
     float small=weatherDetail(patches,state.r,sigma,layer.b,skew,layer.a);
     float lum=cloudLight(state.r,sigma,layer.b,layer.a,skew,body,small,detail);
     float side=swell(pos*.81)-swell((pos+.46*light)*.81);
     v=detail*(body+.48*small);
-    return lum+.054*detail*side*(1.-.60*deck)*smoothstep(.22,.47,lum)*(1.-.76*layer.b);
+    lum+=.054*detail*side*smoothstep(.22,.47,lum)*(1.-.76*layer.b);
+    vec2 dir=light.xy/max(.35,length(light.xy));
+    vec2 bend=drift.xy+.37*oriented;
+    if(shapes.x>.001) {
+        vec3 cap=billows(p+seed.xy,dir,bend,patches.yw,footprint,false);
+        float y=roundedLight(state.r,body,small,cap,lum);
+        lum=mix(lum,y,detail*shapes.x);
+        v=mix(v,detail*3.*(cap.x-.75),shapes.x);
+    }
+    if(shapes.y>.001) {
+        float large=largeCells(layer.r*18.,skew);
+        vec3 cap=marineBank(p+seed.xy,dir,bend,patches.yw,footprint,large);
+        lum=mix(lum,bankLight(state.r,sigma,body,small,cap,large),detail*shapes.y);
+        v=mix(v,detail*1.9*(cap.x-.75),shapes.y);
+    }
+    if(shapes.z>.001) {
+        vec2 crossWind=vec2(-iceFlow.y,iceFlow.x);
+        float band=lookup(3,p).r;
+        float thread=fibers(p,iceFlow.xy,footprint);
+        float signal=smoothstep(.001,.044,band);
+        float vis=lookup(2,p).w;
+        float edge=vis-.5*(lookup(2,p+crossWind*1.33).w+lookup(2,p-crossWind*1.33).w);
+        float core=smoothstep(-.008,.036,edge);
+        float transmission=1.-smoothstep(.21,.36,state.r);
+        float plume=.040*signal+.035*core+.007*smoothstep(.22,.73,core);
+        float veil=state.r+transmission*plume+(.011+.021*signal)*thread+.0045*body+.002*small;
+        lum=mix(lum,max(.135,veil),detail*shapes.z);
+        v=mix(v,detail*thread,shapes.z);
+    }
+    return lum;
 }
 
 // Both views use the same optical depth, top altitude, thickness and albedo.
@@ -79,7 +120,8 @@ vec4 cloud(vec2 p,float footprint) {
     vec4 state=lookup(0,p);
     vec4 layer=lookup(1,p);
     float v;
-    float lum=luminance(p,footprint,state,layer,v);
+    vec3 shapes=formsAt(p,state,layer);
+    float lum=luminance(p,footprint,state,layer,shapes,v);
     // Subtract drift in the random field at the scale resolved by ABI.
     vec2 t=p/40.+.5;
     vec4 moments=textureLod(residual,t,4.28);
@@ -90,7 +132,8 @@ vec4 cloud(vec2 p,float footprint) {
     float sharpen=smoothstep(.20,.36,state.g);
     bright+=detail*.058*sharpen*(bright-.38);
     float highContrast=smoothstep(.015,.05,state.g*.2);
-    lum=bright+(lum-state.r-1.06*bias)*mix(1.,gain,detail*(.14+.37*highContrast));
+    float keep=max(.11,1.-dot(shapes,vec3(.50,.33,.89)));
+    lum=bright+(lum-state.r-1.06*keep*bias)*mix(1.,gain,detail*keep*(.14+.37*highContrast));
     lum=clamp(lum,.127,.997);
     float ice=layer.b;
     float thick=layer.g;
@@ -124,8 +167,8 @@ vec3 overhead(vec2 p) {
     // Residual marine surface grain and sensor-scale variation.
     float scale=1.-smoothstep(.012,.057,pixelKm);
     float grain=noise3(vec3(p*vec2(45.,68.),49.)).x;
-    y+=detail*.007*scale*grain*(1.-smoothstep(.21,.57,y));
-    return ocean(y);
+    y+=detail*.005*scale*grain*(1.-smoothstep(.21,.57,y));
+    return ocean(y)+vec3(-.037,-.008,.042)*side*detail*smoothstep(.28,.55,y);
 }
 
 // Oblique orthographic view. Integrate the analytical vertical profile over
@@ -173,11 +216,22 @@ void main() {
         p=(vec2(uv.x,1.-uv.y)-.5)*40.;
         vec4 state=lookup(0,p);
         float v;
-        float diff=luminance(p,.01,state,lookup(1,p),v)-state.r;
+        vec4 layer=lookup(1,p);
+        float diff=luminance(p,.01,state,layer,formsAt(p,state,layer),v)-state.r;
         float z=clamp(.5+1.6*diff,.01,.99);
         color=vec4(128./255.+.5*diff,state.r+diff,z,z*z);
     } else if(pass==1) {
         vec4 a=lookup(2,p), b=lookup(3,p), c=lookup(1,p);
+        if(channel==11) {
+            vec4 state=lookup(0,p);
+            vec3 forms=formsAt(p,state,c);
+            vec3 rgb=vec3(.065,.095,.142)+.13*state.r;
+            rgb=mix(rgb,vec3(1.,.65,.28),forms.x);
+            rgb=mix(rgb,vec3(.28,.86,.71),forms.y);
+            rgb=mix(rgb,vec3(.65,.58,1.),forms.z);
+            color=vec4(rgb,1.);
+            return;
+        }
         float x=sqrt(a.b);
         if(channel==1)x=a.a;
         if(channel==2)x=sqrt(b.r);

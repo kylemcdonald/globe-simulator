@@ -29,6 +29,7 @@ export async function renderer(canvas) {
   gl.disable(gl.DITHER)
   const loc = Object.fromEntries(
     [
+      'iceFlow',
       'pass',
       'channel',
       'seed',
@@ -102,6 +103,20 @@ export async function renderer(canvas) {
       gl.UNSIGNED_BYTE,
       new Uint8Array(bytes),
     )
+    // Aggregate doubled-angle orientations with a preference for high, thin ice.
+    const raw = new Uint8Array(bytes)
+    const stride = 160 * 160 * 4
+    let xx = 0,
+      xy = 0,
+      total = 0
+    for (let i = 0; i < stride; i += 4) {
+      const w = raw[stride + i + 2] * raw[3 * stride + i] * Math.max(0, Math.min(1, (102 - raw[i]) / 38))
+      xx += (raw[2 * stride + i] - 127.5) * w
+      xy += (raw[2 * stride + i + 1] - 127.5) * w
+      total += w * 127.5
+    }
+    const angle = 0.5 * Math.atan2(xy, xx)
+    gl.uniform3f(loc.iceFlow, Math.cos(angle), Math.sin(angle), Math.hypot(xx, xy) / Math.max(1, total))
     const r = Math.PI / 180,
       a = scene.sun * r,
       e = scene.elevation * r

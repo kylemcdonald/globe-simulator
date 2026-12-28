@@ -88,6 +88,41 @@ float neighborhood(vec2 uv,float foot) {
     return .25*(abi(uv+d,foot).g+abi(uv-d,foot).g+abi(uv+d.yx,foot).g+abi(uv-d.yx,foot).g);
 }
 
+vec3 caps(vec2 p,vec2 light,vec2 warp,vec2 fine,float foot,bool deck,float large) {
+    return deck ? marineBank(p,light,warp,fine,foot,large) : billows(p,light,warp,fine,foot,false);
+}
+
+vec3 cloudCaps(vec3 p,vec3 light,vec3 w,vec3 warp,vec3 fine,float foot,bool deck,float large) {
+    vec3 cap=vec3(0.);
+    if(w.x>.001)cap+=w.x*caps(p.yz,light.yz,warp.yz,fine.yz,foot,deck,large);
+    if(w.y>.001)cap+=w.y*caps(p.zx,light.zx,warp.zx,fine.zx,foot,deck,large);
+    if(w.z>.001)cap+=w.z*caps(p.xy,light.xy,warp.xy,fine.xy,foot,deck,large);
+    return cap/max(.98,w.x+w.y+w.z);
+}
+
+// Orient thin ice by the visible brightness gradient on a fixed lattice
+// in the ABI image plane. Blend overlapping fields rather than rotating
+// coordinates continuously, which compresses the strands at turns.
+float iceStrands(vec2 uv,float foot) {
+    vec2 km=(uv-.5)*10848.;
+    vec2 tile=floor(km/12.);
+    vec2 f=smoothstep(vec2(0.),vec2(1.),fract(km/12.));
+    float density=0.;
+    for(int j=0;j<2;j++)for(int i=0;i<2;i++){
+        vec2 k=vec2(i,j);
+        vec2 center=(tile+k)*12.;
+        vec2 u=.5+center/10848.;
+        vec2 d=vec2(4./10848.,0.);
+        vec2 grad=vec2(textureLod(disk,u+d,0.).g-textureLod(disk,u-d,0.).g,
+                       textureLod(disk,u+d.yx,0.).g-textureLod(disk,u-d.yx,0.).g);
+        float strength=length(grad);
+        vec2 dir=vec2(grad.y,-grad.x)/max(.001,strength);
+        vec2 w=mix(1.-f,f,k);
+        density+=w.x*w.y*smoothstep(.001,.063,strength)*fibers(km-center+shift,dir,foot);
+    }
+    return density;
+}
+
 float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,vec2 uv) {
     float mean=met.g,sigma=met.b*.20,skew=(met.a-.5)*4.;
     float cover=mix(ramp(.17,.62,mean),mask,.26);
@@ -110,12 +145,8 @@ float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,vec
     float edge=ramp(.012,.046,sigma)*(1.-coarse);
     body=mix(body,.58*body+.56*swell(pos*4.4)+.45*small,sparse);
     small*=1.+.25*edge*sparse;
-    float deck=cellsInDeck(skew,ice,cover)*(1.-coarse);
-    if(deck>.01) {
-        vec3 a=pos+.156*warp+.056*patches.zxy;
-        vec3 cells=vec3(clefts(a.yz,foot,shift),clefts(a.zx,foot,shift.yx),clefts(a.xy,foot,shift*1.3));
-        body=mix(body,.39*body+1.25*dot(w,cells),deck);
-    }
+    float height=textureLod(thermal,uv,0.).b*18.;
+    vec3 shapes=cloudForms(mean,sigma,skew,ice,cover,height)*(1.-coarse);
     // Outside visible coverage, let broader swells carry the structure.
     if (coarse>.002) {
         float low=.77*swell(pos*.34)+.52*swell(pos.yzx*.76)+.19*swell(pos.zxy*1.59);
@@ -125,31 +156,26 @@ float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,vec
     float cut=.059*ramp(.18,.31,mean)*sparse;
     float lum=cloudLight(mean-cut,sigma,ice,cover,skew,body,small,fine);
     lum+=cut*(1.-fine);
-    // Preserve opacity inside large clouds. Shading on the cloud tops
-    // lets adjacent lobes stay connected even in the darker folds.
-    float mass=ramp(.29,.57,mean)*(1.-ramp(.78,1.,mean))*edge;
-    vec3 puff=q+.084*warp+.018*patches.yzw;
     vec3 dir=sun-dot(p/R,sun)*p/R;
-    float a0=swell(puff*1.72),a1=swell(puff.yzx*3.44);
-    float b0=swell((puff+dir*.50)*1.72),b1=swell((puff+dir*.25).yzx*3.44);
-    float top=.71*a0+.44*a1+.26*small;
-    float face=clamp((a0-b0)*.55+(a1-b1)*.51,-.94,1.);
-    float lobe=ramp(-.91,.58,top+.23*body);
-    lobe-=.23*(1.-ramp(0.,.55,abs(top+.23*body+.52)));
-    float thick=.82*mean+.077*body;
-    float fill=mix(lum,max(thick,lum),.84);
-    float lit=fill*(.831+.249*lobe)+.043*face;
-    lit=mix(lit,.846+.086*lobe+.041*face,.58*ramp(.66,.95,lit));
-    float textureLight=.62*swell(puff.zxy*4.8)+.37*swell(puff.yzx*7.65)+.32*small;
-    lit+=.053*clamp(textureLight,-1.8,1.6);
-    lum=mix(lum,lit,mass*fine);
-    lum+=.058*face*fine*edge*ramp(.28,.49,lum)*(1.-mass);
-    // Reduce the frequency of broad white saturation over broken clouds.
-    float broken=ramp(.009,.065,sigma)*(1.-ramp(.33,.58,mean))*(1.-ice);
-    lum=mix(lum,.689+.68*(lum-.689),broken*fine*ramp(.65,.76,lum));
-    float off=swell((pos+.46*sun)*.81);
-    float side=(swell(pos*.81)-off)*.066*(1.-.58*deck);
-    return lum + fine*side*ramp(.22,.47,lum)*(1.-ice*.76);
+    dir/=max(.35,length(dir));
+    if(shapes.x>.001) {
+        vec3 cap=cloudCaps(q,dir,w,warp,patches.yzw,foot,false,0.);
+        float y=roundedLight(mean,body,small,cap,lum);
+        lum=mix(lum,y,fine*shapes.x);
+    }
+    if(shapes.y>.001) {
+        float large=largeCells(height,skew);
+        vec3 cap=cloudCaps(q,dir,w,warp,patches.yzw,foot,true,large);
+        lum=mix(lum,bankLight(mean,sigma,body,small,cap,large),fine*shapes.y);
+    }
+    if(shapes.z>.001) {
+        float thread=iceStrands(uv,foot);
+        float veil=mean+(.012+.63*sigma)*thread+.005*body;
+        lum=mix(lum,max(.136,veil),fine*shapes.z);
+    }
+    float side=(swell(pos*.81)-swell((pos+.46*sun)*.81))*.066;
+    return lum+side*fine*ramp(.22,.47,lum)*(1.-ice*.76)*(1.-shapes.x-shapes.y)*(1.-shapes.z);
+
 }
 
 vec3 space(vec2 frag,float r) {
