@@ -858,7 +858,10 @@ void main(){
     const high = Math.min(7, seen[first + Math.floor((count - first) * 0.94)])
     const middle = Math.exp(sum / (count - first))
     // Keep bright clouds just below white, and a dim, even view from turning gray.
-    const want = Math.min(cap, limit, Math.log2(Math.min(0.93 / high, 0.21 / middle)))
+    // When even the brightest diffuse subjects are deep in shadow, the
+    // incident-light estimate for a sunlit white cloud is too conservative.
+    const shade = clamp(Math.log2(0.16 / Math.max(1e-6, high)) - cap, 0, 3)
+    const want = Math.min(cap + shade, limit, Math.log2(Math.min(0.93 / high, 0.21 / middle)))
     // Dusk stays darker than noon, and deep night stays dark.
     return want < DAYLIGHT ? want : DAYLIGHT + 7 * (1 - Math.exp(-(want - DAYLIGHT) / 8.5))
   }

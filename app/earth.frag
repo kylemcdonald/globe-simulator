@@ -662,22 +662,24 @@ Material sampleTile(Material base,sampler2D source,vec2 coord,float width,float 
   vec3 sea=DEEP_WATER+vec3(.002,.019,.025)*reef+vec3(.055,.040,.018)*silt;
   return combine(base,Material(soil*.54,sea,sat((1.-s.a)*1.0625)),weight);
 }
-Material mercator(Material base,sampler2D source,vec4 grid,vec2 uv,float foot,float density){
+Material mercator(Material base,sampler2D source,vec4 grid,vec2 uv,float foot,float cosine,inout float density){
   if(grid.z==0.)return base;
   vec2 cell=uv*grid.z-grid.xy;
   cell.x-=grid.z*round((cell.x-.5*grid.w)/grid.z);
   float scale=256.*grid.z/40030.;
   // A broader coverage request should never obscure better bundled data.
-  float finer=smoothstep(.75,1.36,scale/max(.001,density)),width=foot*scale;
-  return sampleTile(base,source,cell/grid.w,width,finer*(1.-smoothstep(5.,18.,width)));
+  float finer=smoothstep(.75,1.36,scale/max(.001,density)),width=foot*scale/cosine;
+  float blend=finer*(1.-smoothstep(5.,18.,width));
+  density=mix(density,scale/cosine,blend*smoothstep(0.,.086,margin(cell/grid.w)));
+  return sampleTile(base,source,cell/grid.w,width,blend);
 }
 // Where a pixel covers only a fraction of one global land texel, restore
 // relief and albedo contrast in nested bands. All distances are in km.
-// A regional or streamed map replaces this estimate wherever it is available.
+// Fade the estimate out as soon as the finest mosaic resolves the detail.
 vec4 terrainBand(vec3 p,float span,float foot){
   return textureLod(noiseMap,p/span,log2(max(1.,foot*128./span)))-vec4(.703,.71,.5,.5);
 }
-void terrain(inout Material ground_,vec3 n,vec3 local,float foot,inout vec3 props,out float lights){
+void terrain(inout Material ground_,vec3 n,vec3 local,float foot,float density,inout vec3 props,out float lights){
   lights=1.;
   if(ground_.water>.999||foot>3.)return;
   vec3 p=n*R;
@@ -697,7 +699,8 @@ void terrain(inout Material ground_,vec3 n,vec3 local,float foot,inout vec3 prop
   float detail=1.-smoothstep(.32,3.,foot);
   float ridges=abs(texture_.w+.17*ridge.x)-.1;
   float value=clamp(.86*texture_.z+.54*texture_.x+.62*ridges,-.55,.57);
-  ground_.albedo*=1.+detail*(vec3(value)+vec3(-.51,.31,-.29)*texture_.y*leaf);
+  float fine=detail*(1.-smoothstep(.04,.42,foot*density));
+  ground_.albedo*=1.+fine*(vec3(value)+vec3(-.51,.31,-.29)*texture_.y*leaf);
   props.rg+=detail*(.23+.26*length(props.rg-.5))*(texture_.zw+.46*texture_.xy);
   // Preserve broad urban footprints and let small groups of lights
   // resolve within them as the camera descends.
@@ -710,8 +713,6 @@ Material material(vec3 n,vec3 local,float foot,out vec3 tilted,out float cities,
   float l=log2(max(1.,foot*float(textureSize(landMap,0).x)/40030./max(.025,length(n.xz))));
   vec3 land=textureLod(landMap,uv,l).rgb,props=textureLod(normals,uv,max(l-1.,0.)).rgb;
   Material base=Material(pow(land,vec3(2.08))*vec3(.56,.55,.54),DEEP_WATER,textureLod(oceans,vec3(uv,0.),l).r);
-  float lights;
-  terrain(base,n,local,foot,props,lights);
   float density=0.,cosine=max(.08,length(n.xz)),lat=(.5-uv.y)*PI;
   if(detail>0.){
     vec2 coord=(vec2(uv.x*360.-180.,lat*180./PI)-rect.xy)/(rect.zw-rect.xy);
@@ -722,10 +723,16 @@ Material material(vec3 n,vec3 local,float foot,out vec3 tilted,out float cities,
   }
   if(localRect.z>0.&&abs(lat)<1.4844){
     vec2 xy=vec2(uv.x,.5-asinh(n.y/cosine)/(2.*PI));
-    Material current=mercator(base,localMap,localRect,xy,foot/cosine,density);
-    if(transition<1.)current=combine(mercator(base,oldMap,oldRect,xy,foot/cosine,density),current,transition);
+    float previous=density;
+    Material current=mercator(base,localMap,localRect,xy,foot,cosine,density);
+    if(transition<1.){
+      current=combine(mercator(base,oldMap,oldRect,xy,foot,cosine,previous),current,transition);
+      density=mix(previous,density,transition);
+    }
     base=current;
   }
+  float lights;
+  terrain(base,n,local,foot,density,props,lights);
   vec3 east=normalize(vec3(n.z,0.,-n.x)+1.e-6);
   tilted=normalize(n+(east*(props.r-.5)+cross(n,east)*(props.g-.5))*.84);
   float urban=textureLod(oceans,vec3(uv,1.),l).r;
