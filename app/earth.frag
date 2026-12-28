@@ -903,12 +903,14 @@ vec3 surface(vec3 ro,vec3 rd,inout float t){
     float filter_=clamp(foot*70./sqrt(grazing),.024,.64);
     float beach=smoothstep(-filter_,filter_,dry);
     float wet=1.-smoothstep(0.,9.,shore);
-    vec3 fill=ambient+night(mu)*1.7;
+    // Only a fraction of the sky lights the beach at grazing sun angles.
+    float twilight=smoothstep(-.05,.18,mu);
+    vec3 fill=ambient*mix(.34,1.,twilight)+night(mu)*.86;
     vec3 wash=textureLod(noiseMap,vec3(m*.027,seaTime*.014),log2(max(1.,foot*3456.))).xyz;
     float waterline=shore+.65*sin(shore*.81-seaTime*1.4)+2.1*(wash.z-.5);
     float surf=smoothstep(-6.,-.3,waterline)*(.12+.77*smoothstep(.37,.63,wash.z));
     result+=smoothstep(-32.,0.,shore)*vec3(.04,.175,.16)*fill;
-    result=mix(result,1.15*(fill+light*lit*max(0.,mu)/PI)+sky*.08,surf);
+    result=mix(result,1.05*(fill+light*lit*max(0.,mu)/PI)+sky*.032,surf);
     float unused;
     vec2 dx=vec2(.6,0.);
     float hx=bar(m+dx,unused)-bar(m-dx,unused);
@@ -920,7 +922,7 @@ vec3 surface(vec3 ro,vec3 rd,inout float t){
     vec3 sand=mix(vec3(.49,.35,.23),vec3(.23,.16,.095),wet)*flecks;
     float open=clamp(.83+1.7*hz,.33,1.25);
     vec3 beachLight=sand*(light*lit*max(0.,dot(dune,sun))/PI+fill*open);
-    beachLight+=wet*wet*sky*(.09+.11*wash.z);
+    beachLight+=wet*wet*sky*(.032+.055*wash.z);
     result=mix(result,beachLight,beach*(1.-smoothstep(.055,.32,foot)));
   }
 #endif

@@ -27,6 +27,13 @@ def check(shot):
     print(f"Dry sand peak change {sand.max()}, open sea mean range {water.mean():.2f}")
     assert sand.max() <= 1, "Water appeared inside the dry beach"
     assert water.mean() > 5, "Ocean phases are frozen"
+    # At sunset the shaded beach should read as a silhouette against the
+    # reflected sky. Compare both sides of the same band over all phases.
+    strip = frames[:, 432:448] @ np.array([0.114, 0.587, 0.299])  # BGR
+    beach, sea = strip[:, :, 15:505], strip[:, :, 807:959]
+    print(f"Mean brightness on dry sand {beach.mean():.1f}, sea {sea.mean():.1f}")
+    assert beach.mean() < 0.7 * sea.mean(), "Beach as bright as reflected sky"
+    assert beach.std() > 2, "Lost all detail in the sand"
     assert np.array_equal(frames[0], render(10.5)), (
         "Replaying the same time changed the waves"
     )
