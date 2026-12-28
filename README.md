@@ -108,7 +108,7 @@ Ten scans by GOES-16, GOES-18, GOES-19 and Himawari-9 cover the overview, Descen
 
 The overview of a scan loads first, at 4 km. Finer tiles follow for the area in view. Beyond the scan the clouds blend into the infrared and forecast reconstruction. In the satellite stage this area shows infrared contrast in grayscale with modeled gaps.
 
-Known limits: cloud under opaque ice is a guess. The bases of clouds come from the analysis, since no satellite here sees them. Over the Indian Ocean and near the edge of day, the ice layer can look like a flat plate.
+The weather analysis supplies the cloud bases. Cloud under opaque ice is a guess. Ice can still look flat over intense storms, particularly near the edge of day.
 
 ### Exposure
 
@@ -188,7 +188,9 @@ The zoom check flies from 12,000 km to 6 km in two places. It fails if new detai
 
 The survey verifies that a grabbed point stays under the pointer, solar occlusion at three heights and continuity across 1,350 km over Italy, Cuba and Angola. It renders all thirteen wider views, all cities and 24 locations sampled uniformly over the sphere. Images and camera coordinates go to `data/survey/`. Use `--seed` and `--samples` for another set and `--tiles` to test live terrain requests at the random locations.
 
-`python scripts/audit.py "$SIMULATOR_URL" --run baseline` renders 1,000 views at 960 × 600. Repeat with `--run revised` after a change. Each directory under `data/audit/` holds the PNGs, sheets of 50 images, and a CSV with camera parameters and image measurements. The default seed is 7218. Use `--ids 134 397 496` with a new run name to replay selected views. Camera subpoints sample equal areas on the sphere, altitudes sample five logarithmic bands from 8 m to 40,000 km, and solar time samples the full day. All views relight the overview weather hour with the bundled terrain.
+`python scripts/audit.py "$SIMULATOR_URL" --run baseline` renders 1,000 views at 960 × 600. Repeat with `--run revised` after a change. Each directory under `data/audit/` holds the PNGs, sheets of 50 images, and a CSV with camera parameters and image measurements. The default seed is 7218. Use `--ids 134 397 496` with a new run name to replay selected views. Targets sample equal areas on the sphere, altitudes sample five logarithmic bands from 8 m to 40,000 km, and solar time samples the full day. All views relight the overview weather hour with the bundled terrain.
+
+For an interactive comparison, put [audit.html](scripts/audit.html) next to matching `baseline/` and `revised/` directories and serve that folder over HTTP. The page uses the contact sheets as thumbnails. Link to a frame with a fragment such as `#0397`. A sibling `orbital-2160.mp4` adds film and download links.
 
 `python scripts/film.py` renders the demo film at 2160 × 2160 and 60 frames per second to `data/film/`. Each frame averages eight exposures. Use `--size 720 --samples 1` for a quick draft and `--only` for single shots. Use `--out data/film/revised` for a separate set of masters and a new MP4, preserving any earlier film.
 

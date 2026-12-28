@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbital · Render comparisons</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme:dark; --ink:#eff4f8; --dim:#a3afbd; --line:#2c333e; --accent:#a8dcff }
+  * { box-sizing:border-box }
+  body { margin:auto; max-width:1280px; padding:0 clamp(14px,3vw,44px) 50px; font:14px/1.5 system-ui,sans-serif; color:var(--ink); background:#0b0e13 }
+  header, nav, .row, .tools, footer { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
+  header, footer { padding:24px 0; gap:20px }
+  h1 { font-size:23px; letter-spacing:-.04em; margin:0 }
+  h1 span { color:var(--dim); font-weight:400; margin-left:8px }
+  h2 { font-size:12px; letter-spacing:.12em; text-transform:uppercase; color:var(--dim); margin:0 }
+  a { color:var(--accent); text-decoration:none }
+  a:hover { text-decoration:underline }
+  .push { margin-left:auto }
+  button, select, input { font:inherit; color:inherit; background:#171d25; border:1px solid var(--line); border-radius:7px; padding:7px 12px; cursor:pointer }
+  button:hover, select:hover { background:#232e3b }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:3px }
+  [aria-pressed=true] { color:#101a24; background:var(--accent); border-color:var(--accent) }
+  [aria-pressed=true]:hover { background:#caeaff }
+  nav { gap:6px }
+  main { display:grid; grid-template-columns:minmax(0,1fr) 234px; gap:24px; align-items:start }
+  .plate { position:relative; overflow:hidden; background:#000; border-radius:8px; aspect-ratio:8/5; --cut:50%; touch-action:pan-y; cursor:ew-resize; user-select:none }
+  .plate img, #wipe { position:absolute; inset:0; width:100%; height:100%; margin:0; pointer-events:none }
+  #before { clip-path:inset(0 calc(100% - var(--cut)) 0 0) }
+  #wipe { opacity:0; pointer-events:auto; cursor:inherit }
+  .plate:focus-within { outline:2px solid var(--accent) }
+  #line { position:absolute; left:var(--cut); top:0; height:100%; border-left:1px solid white; box-shadow:0 0 4px #0008; pointer-events:none }
+  #line:after { content:'‹  ›'; white-space:pre; position:absolute; top:50%; transform:translate(-50%,-50%); border:1px solid #fff; background:#0b1017bb; border-radius:50%; width:34px; line-height:34px; text-align:center; font-size:17px }
+  .plate b { position:absolute; top:12px; color:white; background:#080e19bb; padding:4px 10px; border-radius:5px; font-size:12px; font-weight:500 }
+  #left { left:12px }
+  #right { right:12px }
+  .tools { padding:15px 0; gap:8px }
+  .tools a { font-size:13px }
+  #number, .digits, #details { font-variant-numeric:tabular-nums }
+  #number { width:76px; text-align:center; cursor:text }
+  aside { padding-top:4px }
+  #details { line-height:1.95; margin:10px 0 22px }
+  #details div { display:flex; justify-content:space-between; gap:10px }
+  #details span, p, footer { color:var(--dim) }
+  #cases { margin-top:10px; display:grid; gap:5px }
+  #cases a { color:var(--ink); display:flex; gap:14px; padding:3px 0 }
+  #cases span { color:var(--dim) }
+  #cases [aria-current], #cases [aria-current] span { color:var(--accent) }
+  section { border-top:1px solid var(--line); padding-top:18px; margin-top:22px }
+  #grid { display:grid; grid-template-columns:repeat(8,1fr); gap:9px; margin-top:16px }
+  #grid a { position:relative; display:block; aspect-ratio:8/5; overflow:hidden; background:#030405; border-radius:4px }
+  #grid a:hover, #grid [aria-current] { outline:2px solid var(--accent); outline-offset:2px }
+  #grid img { position:absolute; width:505.208333%; max-width:none }
+  #grid span { position:absolute; bottom:3px; left:4px; font:11px monospace; padding:1px 4px; background:#0009; color:#fff; border-radius:2px }
+  p { margin:4px 0; line-height:1.55 }
+  footer { margin-top:28px; border-top:1px solid var(--line) }
+  @media(max-width:940px) {
+    main { grid-template-columns:1fr; gap:16px }
+    aside { display:grid; grid-template-columns:1fr 1fr; gap:8px 34px }
+    #grid { grid-template-columns:repeat(5,1fr) }
+  }
+  @media(max-width:580px) {
+    header { gap:6px 14px; padding:15px 0 }
+    h1 { width:100%; font-size:20px }
+    header .push,.tools .push { margin-left:0 }
+    .tools nav { width:100% }
+    .tools, .row { gap:7px }
+    .tools a { margin-left:4px }
+    button, input, select { padding:7px 9px }
+    aside { gap:12px; font-size:13px; grid-template-columns:1fr }
+    #details, #cases { display:grid; grid-template-columns:1fr 1fr; column-gap:14px; margin:8px 0 }
+    #cases a { gap:7px }
+    #details div:first-child { grid-column:1 / -1 }
+    #grid { grid-template-columns:repeat(3,1fr) }
+    .row h2 { width:100% }
+  }
+</style>
+<header>
+  <h1>Orbital <span id="count">Render comparisons</span></h1>
+  <a class="push" href="orbital-2160.mp4" id="film" hidden>Play film ↗</a>
+  <a href="orbital-2160.mp4" id="download" download hidden>Download MP4</a>
+</header>
+<main>
+  <div>
+    <div class="plate">
+      <img id="after" alt="Revised render" draggable="false">
+      <img id="before" alt="Original render" draggable="false">
+      <b id="left">Before</b><b id="right">After</b>
+      <div id="line"></div>
+      <input id="wipe" type="range" min="0" max="100" value="50" aria-label="Amount of original render visible">
+    </div>
+    <div class="tools">
+      <nav aria-label="Comparison mode">
+        <button data-cut="100">Before</button><button data-cut="50">Split</button><button data-cut="0">After</button>
+      </nav>
+      <a id="old">Original PNG</a> · <a id="new">Revised PNG</a>
+      <nav class="push" aria-label="Choose a frame">
+        <button id="prev" aria-label="Previous frame">←</button>
+        <input id="number" inputmode="numeric" aria-label="Frame number" maxlength="4">
+        <button id="next" aria-label="Next frame">→</button>
+        <button id="random">Random</button>
+      </nav>
+    </div>
+    <p id="note" aria-live="polite">Loading cameras…</p>
+  </div>
+  <aside>
+    <div><h2>Camera &amp; sun</h2><div id="details"></div></div>
+    <div><h2>Selected changes</h2><div id="cases" class="digits"></div></div>
+  </aside>
+</main>
+<section>
+  <div class="row">
+    <h2>Browse views</h2>
+    <select id="light" aria-label="Sun elevation">
+      <option value="all">All light</option><option>Day</option><option>Twilight</option><option>Night</option>
+    </select>
+    <select id="alt" aria-label="Altitude band">
+      <option value="all">All heights</option><option>Below 1 km</option><option>1–20 km</option><option>20–300 km</option><option>300–2,500 km</option><option>Above 2,500 km</option>
+    </select>
+    <span class="push digits" id="page"></span>
+    <nav aria-label="Browse pages"><button id="back" aria-label="Previous page">‹</button><button id="more" aria-label="Next page">›</button></nav>
+  </div>
+  <div id="grid"></div>
+</section>
+<footer>
+  <p>Weather on 10 March 2025 at 20 UTC, relit at random solar times. Drag to compare and use ← → to step through views.</p>
+  <a href="baseline/views.csv" download="baseline.csv">Original CSV</a>
+  <a href="revised/views.csv" download="revised.csv">Revised CSV</a>
+</footer>
+<script type="module">
+const byId = id => document.getElementById(id)
+const pad = i => String(i).padStart(4, '0')
+const fmt = n => Number(n).toLocaleString('en-US', { maximumFractionDigits: 1 })
+const examples = [
+  [134, 'Cloud edges', 'The tall ledge across the middle was an abrupt switch between a thin veil and solid ice. Ice thickness now changes continuously.'],
+  [45, 'Cloud texture', 'The old billows obscured a smooth area of the original satellite scan. Local contrast now controls how much fine relief appears.'],
+  [268, 'Global weather', 'Beyond the GOES-18 disk, NOAA GridSat infrared observations and forecast fields now guide the cloud banks together.'],
+  [397, 'Ocean waves', 'Look near the reflection at lower right. Waves at different scales now follow different directions and bend over larger swells.'],
+  [265, 'Sun reflections', 'Thin black stripes cut through the glare in the original. The renderer now checks whether nearby cloud layers actually block the Sun.'],
+  [496, 'Night lights', 'The new night map resolves separate light clusters around Lake Michigan. The blue light on clouds and terrain is illustrative.'],
+  [526, 'Ground detail', 'The original map had too few pixels at this distance. Fine variations in surface color and slope are synthesized below the map resolution.'],
+  [440, 'Planet edge', 'The weather map ended inside the visible globe, stretching clouds into long rays. It now covers the full visible atmosphere.']
+]
+const response = await fetch('revised/views.csv')
+const [header, ...lines] = (await response.text()).trim().split(/\r?\n/)
+// audit.py writes numbers and simple identifiers, with no embedded commas.
+const keys = header.split(',')
+const rows = lines.map(line => {
+  const values = line.split(',')
+  return Object.fromEntries(keys.map((k, i) => [k, values[i]]))
+})
+function wipe(value) {
+  byId('wipe').value = value
+  document.querySelector('.plate').style.setProperty('--cut', value + '%')
+  byId('line').hidden = value === 0 || value === 100
+  byId('left').hidden = value < 23
+  byId('right').hidden = value > 77
+  for (const b of document.querySelectorAll('[data-cut]')) {
+    b.setAttribute('aria-pressed', +b.dataset.cut === (byId('line').hidden ? value : 50))
+  }
+}
+const size = 48
+let index = 0, page = 0, list = rows
+function grid() {
+  const start = page * size
+  byId('grid').replaceChildren()
+  for (const r of list.slice(start, start + size)) {
+    const link = document.createElement('a')
+    link.href = '#' + r.id
+    link.dataset.id = r.id
+    // Use just the image rectangle from each 194 × 136 contact sheet cell.
+    const j = rows.indexOf(r)
+    const img = new Image()
+    img.src = 'revised/sheet-' + pad(Math.floor(j / 50) * 50) + '.jpg'
+    img.alt = ''
+    img.style.left = -(j % 5) * (194 / 192) * 100 + '%'
+    img.style.top = -Math.floor(j % 50 / 5) * (136 / 120) * 100 + '%'
+    const label = document.createElement('span')
+    label.textContent = r.id
+    link.append(img, label)
+    link.onclick = e => {
+      e.preventDefault()
+      choose(list.indexOf(r))
+      window.scrollTo({top:0})
+    }
+    byId('grid').append(link)
+  }
+  const end = Math.min(list.length, start + size)
+  byId('page').textContent = (list.length ? start + 1 : 0) + '–' + end + ' of ' + fmt(list.length)
+  highlight()
+}
+function highlight() {
+  for (const a of document.querySelectorAll('[data-id]')) {
+    if (a.dataset.id === list[index]?.id) a.setAttribute('aria-current','true')
+    else a.removeAttribute('aria-current')
+  }
+}
+function choose(i) {
+  if (!list.length) return
+  index = (i + list.length) % list.length
+  const r = list[index]
+  if (page !== Math.floor(index / size)) {
+    page = Math.floor(index / size)
+    grid()
+  }
+  history.replaceState(null, '', '#' + r.id)
+  byId('number').value = r.id
+  byId('before').src = byId('old').href = 'baseline/' + r.id + '.png'
+  byId('after').src = byId('new').href = 'revised/' + r.id + '.png'
+  const lat = Math.abs(r.lat).toFixed(2) + '°' + (r.lat < 0 ? 'S' : 'N')
+  const lon = Math.abs(r.lon).toFixed(2) + '°' + (r.lon < 0 ? 'W' : 'E')
+  const minutes = Math.round(r.hour * 60) % 1440
+  const time = [Math.floor(minutes / 60), minutes % 60].map(n => String(n).padStart(2,'0')).join(':')
+  const values = [
+    ['Target', lat + '  ' + lon],
+    ['Altitude', r.km < 1 ? fmt(r.km * 1000) + ' m' : fmt(r.km) + ' km'],
+    ['Solar time', time], ['Sun', fmt(r.elevation) + '°'], ['Lens', fmt(r.mm) + ' mm'],
+    ['Bearing', fmt((+r.azimuth + 360) % 360) + '°'], ['Tilt', fmt(r.tilt) + '°'], ['Roll', fmt(r.roll) + '°']
+  ]
+  byId('details').replaceChildren(...values.map(([key, val]) => {
+    const item = document.createElement('div')
+    const tag = document.createElement('span')
+    tag.textContent = key
+    item.append(tag, val)
+    return item
+  }))
+  byId('note').textContent = examples.find(x => x[0] === +r.id)?.[2] ?? 'Same camera, lens, and solar time in both renders. Drag across the image to compare.'
+  highlight()
+}
+function jump(id) {
+  const r = rows.find(r => +r.id === id)
+  if (!r) { byId('number').value = list[index]?.id || ''; return }
+  if (!list.includes(r)) {
+    byId('light').selectedIndex = byId('alt').selectedIndex = 0
+    list = rows
+    grid()
+  }
+  choose(list.indexOf(r))
+}
+function filter() {
+  const sun = byId('light').selectedIndex, band = byId('alt').selectedIndex
+  list = rows.filter(r =>
+    (!sun || sun === (r.elevation >= 4 ? 1 : r.elevation < -12 ? 3 : 2)) &&
+    (!band || band === 1 + [1,20,300,2500,Infinity].findIndex(upper => r.km < upper)))
+  page = 0
+  grid()
+  choose(0)
+}
+byId('count').textContent = fmt(rows.length) + ' views'
+for (const [id, label] of examples) {
+  if (!rows.some(r => +r.id === id)) continue
+  const link = document.createElement('a')
+  link.href = '#' + pad(id)
+  link.dataset.id = pad(id)
+  const n = document.createElement('span')
+  n.textContent = pad(id)
+  link.append(n, label)
+  link.onclick = e => { e.preventDefault(); jump(id) }
+  byId('cases').append(link)
+}
+byId('wipe').oninput = e => wipe(+e.target.value)
+for (const b of document.querySelectorAll('[data-cut]')) b.onclick = () => wipe(+b.dataset.cut)
+byId('number').onchange = e => jump(Number(e.target.value))
+byId('number').onkeydown = e => { if (e.key === 'Enter') e.target.blur() }
+byId('light').onchange = byId('alt').onchange = filter
+byId('prev').onclick = () => choose(index - 1)
+byId('next').onclick = () => choose(index + 1)
+byId('random').onclick = () => choose(Math.floor(list.length * Math.random()))
+byId('back').onclick = () => { page = page ? page - 1 : Math.ceil(list.length / size) - 1; grid() }
+byId('more').onclick = () => { page = (page + 1) % Math.ceil(list.length / size); grid() }
+document.onkeydown = e => {
+  if (['INPUT','SELECT'].includes(e.target.tagName)) return
+  if (e.key === 'ArrowRight') choose(index + 1)
+  if (e.key === 'ArrowLeft') choose(index - 1)
+}
+wipe(50)
+grid()
+const start = location.hash.slice(1) || '0134'
+jump(rows.some(r => r.id === start) ? +start : +rows[0].id)
+window.onhashchange = () => jump(Number(location.hash.slice(1)))
+fetch('orbital-2160.mp4', { method:'HEAD' }).then(r => {
+  if (r.ok) byId('film').hidden = byId('download').hidden = false
+})
+</script>
+</html>
