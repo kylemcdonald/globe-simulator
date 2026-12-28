@@ -650,15 +650,20 @@ float bar(vec2 m,out float shore){
   vec2 n=normalize(vec2(-s.y,s.x));
   float across=dot(q-s*u,n)-bend,along=length(q-s*u-n*dot(q-s*u,n));
   float wide=4.+(120.+45.*smoothstep(.3,.95,u))*pow(max(0.,sin(PI*min(1.,.06+u*.94))),.62)*smoothstep(-.02,.16,u);
-  float rough=2.4*sin(m.x*.025+m.y*.013)+.8*sin(m.x*.09-m.y*.07);
+  vec4 ridges=textureLod(noiseMap,vec3(m*.0041,.25),0.);
+  float rough=13.*(ridges.w-.5)+2.4*sin(m.x*.025+m.y*.013)+.8*sin(m.x*.09-m.y*.07);
   shore=wide+rough*smoothstep(0.,.2,u)-length(vec2(across,along));
-  return -.9+2.7*smoothstep(-9.,46.,shore)+.12*sin(m.x*.11+m.y*.07)*smoothstep(0.,20.,shore);
+  // Meet mean sea level at the signed contour, even at the narrow tip.
+  // The beach rises quickly at first, then levels out behind the berm.
+  float h=2.65*shore/sqrt(shore*shore+560.);
+  float dune=clamp(2.4*(ridges.z-.5)+1.2*(ridges.y-.7)+.14*sin(m.x*.11-m.y*.07),-.75,.78);
+  return h+dune*smoothstep(4.,34.,shore);
 }
 vec4 wavesAt(vec2 uv,float layer,float f){
-  float lod=log2(max(1.,f*512.)),keep=1.-smoothstep(.012,.055,f);
+  float lod=log2(max(1.,f*float(N))),keep=1.-smoothstep(.012,.055,f);
   // Unresolved waves contribute their mean variance, never a blurry
   // repeating copy of the local slope. The mip chain holds E[slope²].
-  float mean=textureLod(waveMap,vec3(.5,.5,layer),9.).w;
+  float mean=textureLod(waveMap,vec3(.5,.5,layer),log2(float(N))).w;
   if(keep<=0.)return vec4(0.,0.,0.,mean);
   mat2 crossing=mat2(.872,.489,-.489,.872);
   vec4 a=textureLod(waveMap,vec3(uv,layer),lod);
@@ -673,19 +678,26 @@ vec4 swell(vec2 m,float foot,out float rough){
   float f=foot*1000.;
   if(f>=130.){rough=.02;return vec4(0.);}
   vec2 bend=textureLod(noiseMap,vec3(m/3811.,.37),0.).zw-.5;
-  vec2 q=m+165.*bend;
-  vec4 a=wavesAt(q/1024.,0.,f/1024.);
-  mat2 turn=mat2(.809,.588,-.588,.809);
-  q+=27.*(textureLod(noiseMap,vec3(q/619.,.61),0.).zw-.5);
-  vec4 b=wavesAt(turn*q/149.,1.,f/149.);
-  vec4 c=wavesAt(q.yx/19.7,2.,f/19.7);
+  vec2 q=m+64.*bend;
+  mat2 wind=mat2(.9627,-.2706,.2706,.9627);
+  mat2 ripple=mat2(.9768,.2143,-.2143,.9768);
+  mat2 longWave=mat2(-.9962,.0872,-.0872,-.9962);
+  vec4 a=wavesAt(longWave*q/tiles.z,2.,f/tiles.z);
+  q+=8.*(textureLod(noiseMap,vec3(q/619.,.61),0.).zw-.5);
+  vec4 b=wavesAt(wind*q/tiles.x,0.,f/tiles.x);
+  vec4 c=wavesAt(ripple*q/tiles.y,1.,f/tiles.y);
   rough=a.w+b.w+c.w+.0022;
-  return vec4(a.x+b.x+c.x,a.yz+b.yz*turn+c.zy,0.);
+  return vec4(a.x+b.x+c.x,a.yz*longWave+b.yz*wind+c.yz*ripple,0.);
 }
-float relief(vec2 m,float foot,out float sand,out float shore){
-  float r;float h=swell(m,foot,r).x;
-  sand=bank>0.&&length(m-vec2(-330.,-30.))<950.?bar(m,shore):(shore=-99.,-9.);
-  return max(h*(1.-.85*smoothstep(-45.,0.,shore)),sand);
+float shoaling(float shore){return 1.-.94*smoothstep(-52.,2.,shore);}
+float relief(vec2 m,float foot,out float dry,out float shore){
+  float r,water=swell(m,foot,r).x;
+  dry=-10.;shore=-1.e6;
+  if(bank<=0.||length(m-vec2(-330.,-30.))>950.)return water;
+  float sand=bar(m,shore);
+  water*=shoaling(shore);
+  dry=sand-water;
+  return max(water,sand);
 }
 vec3 skyGlow(vec3 p,vec3 d){
   // Single scattering along a reflected ray, used only below cloud base.
@@ -806,7 +818,7 @@ Material material(vec3 n,vec3 local,float foot,out vec3 tilted,out float cities,
   return base;
 }
 vec3 surface(vec3 ro,vec3 rd,inout float t){
-  vec3 p=ro+rd*t;vec2 m=ground(p)*1000.;float foot=t*pixel,sand=-9.,shore=-99.;
+  vec3 p=ro+rd*t;vec2 m=ground(p)*1000.;float foot=t*pixel,dry=-10.,shore=-1.e6;
   vec3 tilted;float cities,variance;
   vec3 local=subpoint+world*(rd*t+height*zenith(ro));
   Material ground_=material(world*zenith(p),local,foot,tilted,cities,variance);
@@ -815,28 +827,31 @@ vec3 surface(vec3 ro,vec3 rd,inout float t){
     // Trace displaced water and sand near the viewer.
     float a=max(0.,shell(ro,rd,.0036).x),b=t+min(t*.25,.06);
     vec2 low=shell(ro,rd,-.0018);if(low.x>0.&&low.y>low.x)b=low.x;
-    float prev=a,gap=1.;bool found=false;
+    float prev=a;bool found=false;
     for(int i=1;i<=44;i++){
       float s=mix(a,b,pow(float(i)/44.,1.4));vec3 q=ro+rd*s;
-      float e=altitude(q)*1000.-relief(ground(q)*1000.,s*pixel,sand,shore);
+      float e=altitude(q)*1000.-relief(ground(q)*1000.,s*pixel,dry,shore);
       if(e<0.){
         float lo=prev,hi=s;
         for(int k=0;k<6;k++){
           float mid=.5*(lo+hi);vec3 w=ro+rd*mid;
-          if(altitude(w)*1000.<relief(ground(w)*1000.,mid*pixel,sand,shore))hi=mid;else lo=mid;
+          if(altitude(w)*1000.<relief(ground(w)*1000.,mid*pixel,dry,shore))hi=mid;else lo=mid;
         }
         t=hi;found=true;break;
       }
-      prev=s;gap=e;
+      prev=s;
     }
     if(!found)t=b;
-    p=ro+rd*t;m=ground(p)*1000.;foot=t*pixel;relief(m,foot,sand,shore);
+    p=ro+rd*t;m=ground(p)*1000.;foot=t*pixel;relief(m,foot,dry,shore);
+  }else if(bank>0.&&length(m-vec2(-330.,-30.))<950.){
+    // The island remains visible on approach before wave tracing starts.
+    dry=bar(m,shore);
   }
 #endif
   vec3 up=zenith(p);float mu=dot(up,sun),grazing=max(.02,-dot(rd,up));
   // The long axis of the footprint is averaged as roughness.
   float rough;vec4 s=swell(m,foot*min(3.,.55/sqrt(grazing)),rough);
-  float calm=1.-.8*smoothstep(-60.,0.,shore);
+  float calm=shoaling(shore);
   s.yz*=calm;rough*=mix(1.,calm,.8);
   vec3 east=normalize(vec3(up.y,-up.x,0.)),north=cross(east,up);
   vec3 n=normalize(up-east*s.y-north*s.z);
@@ -844,12 +859,6 @@ vec3 surface(vec3 ro,vec3 rd,inout float t){
   float lit=surfaceLight(p,mu,foot);
   vec3 light=solar(.002,mu);
   vec3 ambient=skylight(.01,mu);
-  if(sand>s.x&&shore>-4.){
-    float wet=1.-smoothstep(3.,20.,shore);
-    vec3 albedo=mix(vec3(.33,.25,.17),vec3(.085,.062,.045),.35+.65*wet);
-    albedo*=.8+.4*textureLod(noiseMap,vec3(m*.05,.3),0.).z;
-    return albedo*(light*lit*max(0.,mu+.05)/PI+ambient*.32+night(mu)*2.);
-  }
   rough=mix(rough,variance,smoothstep(.008,.13,foot));
   // Thin and unresolved clouds shade the surface by their mean opacity.
   vec4 thin=sampleLevels(veilMap,ground(p+sun*(1.5/max(.08,mu))),foot);
@@ -885,9 +894,37 @@ vec3 surface(vec3 ro,vec3 rd,inout float t){
   float nearSea=1.-smoothstep(.01,.1,foot);
   float diffuse=nearSea*smoothstep(-.05,.3,mu)*clamp(.32+.105*s.x+.44*s.y,.10,.55);
   vec3 body=ground_.sea*(light*lit*max(0.,mu)*1.3+ambient*1.35+diffuse);
-  float foam=smoothstep(-7.,-1.,shore)*smoothstep(.45,.7,textureLod(noiseMap,vec3(m*.035,seaTime*.02),0.).x+.2*sin(shore*.8+seaTime));
   vec3 result=mix(body,sky,fresnel)+glint+night(mu)*(.11+.36*fresnel+.18*abs(s.x));
-  return mix(land,mix(result,(light*lit*.3+ambient)*.35,foam*.55),ground_.water);
+  result=mix(land,result,ground_.water);
+#ifndef DISTANT
+  if(shore>-32.){
+    // Use the same attenuated water height that the ray actually hit.
+    // The filtered wave normal used for highlights has a different footprint.
+    float filter_=clamp(foot*70./sqrt(grazing),.024,.64);
+    float beach=smoothstep(-filter_,filter_,dry);
+    float wet=1.-smoothstep(0.,9.,shore);
+    vec3 fill=ambient+night(mu)*1.7;
+    vec3 wash=textureLod(noiseMap,vec3(m*.027,seaTime*.014),log2(max(1.,foot*3456.))).xyz;
+    float waterline=shore+.65*sin(shore*.81-seaTime*1.4)+2.1*(wash.z-.5);
+    float surf=smoothstep(-6.,-.3,waterline)*(.12+.77*smoothstep(.37,.63,wash.z));
+    result+=smoothstep(-32.,0.,shore)*vec3(.04,.175,.16)*fill;
+    result=mix(result,1.15*(fill+light*lit*max(0.,mu)/PI)+sky*.08,surf);
+    float unused;
+    vec2 dx=vec2(.6,0.);
+    float hx=bar(m+dx,unused)-bar(m-dx,unused);
+    float hz=bar(m+dx.yx,unused)-bar(m-dx.yx,unused);
+    vec3 dune=normalize(up*1.2-hx*east-hz*north);
+    vec4 grain=textureLod(noiseMap,vec3(m*.007,.31),log2(max(1.,foot*896.)));
+    float detail=textureLod(noiseMap,vec3(m*.041,.75),log2(max(1.,foot*5248.))).w;
+    float flecks=clamp(1.+1.5*(grain.z-.5)+1.3*(grain.y-.7)+1.6*(detail-.5),.43,1.45);
+    vec3 sand=mix(vec3(.49,.35,.23),vec3(.23,.16,.095),wet)*flecks;
+    float open=clamp(.83+1.7*hz,.33,1.25);
+    vec3 beachLight=sand*(light*lit*max(0.,dot(dune,sun))/PI+fill*open);
+    beachLight+=wet*wet*sky*(.09+.11*wash.z);
+    result=mix(result,beachLight,beach*(1.-smoothstep(.055,.32,foot)));
+  }
+#endif
+  return result;
 }
 
 // ---------------------------------------------------------------- film

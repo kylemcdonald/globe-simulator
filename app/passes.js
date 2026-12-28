@@ -690,31 +690,36 @@ void main(){
   frag=here;
 }`
 
-// Three tiling wave patches. Alpha keeps the second moment of slope so waves
-// smaller than a pixel become roughness as the mip chain averages them.
+// Nalu.js common.glsl and normal.glsl (MIT, see vendor/nalu/LICENSE).
+export const waveClock = `
+float turnedBy(float perEpoch,int epoch){
+  return 2.*PI*float((uint(perEpoch)*uint(epoch))&0xffffffu)/16777216.;
+}
+`
+// Flatten each choppy displacement field into a height field for the ray
+// tracer. The last channel retains unresolved slope energy across mip levels.
 export const waves = `
-uniform float time;
-layout(location=0) out vec4 o0;
-layout(location=1) out vec4 o1;
-layout(location=2) out vec4 o2;
-float rnd(float n){return fract(sin(n*91.345)*47453.5453);}
-vec4 patch_(float size,float low,float high,float steep,float seed,float spread){
-  vec2 p=gl_FragCoord.xy/512.*size;vec4 s=vec4(0.);
-  for(int i=0;i<44;i++){
-    float f=float(i),a=rnd(f+seed),c=rnd(f*1.7+seed+3.1),d=rnd(f*2.3+seed+7.7);
-    float k=low*pow(high/low,(f+a)/44.),angle=-1.18+spread*(c+d-1.)*1.5;
-    vec2 q=round(vec2(cos(angle),sin(angle))*k*size/(2.*PI));
-    if(dot(q,q)<.5)q=vec2(1.,-1.);
-    q*=2.*PI/size;k=length(q);
-    float amp=steep/k,phase=dot(q,p)-sqrt(9.81*k)*time+a*40.;
-    // Crests are narrower than troughs.
-    float e=exp(1.3*(sin(phase)-1.));
-    s.x+=amp*(e-.42);s.yz+=q*amp*1.3*e*cos(phase);
-  }
-  s.w=dot(s.yz,s.yz);return s;
+uniform sampler2D inputMap;
+layout(location=0) out vec4 wind;
+layout(location=1) out vec4 ripple;
+layout(location=2) out vec4 swell;
+vec3 at(ivec2 p,int c){
+  float chop=c==0?1.:c==1?1.4:.7;
+  return texelFetch(inputMap,(p+N)%N+ivec2(0,c*N),0).zxw*vec3(chop,1,chop);
+}
+vec4 field(int c){
+  ivec2 p=ivec2(gl_FragCoord.xy),x=ivec2(1,0),z=x.yx;
+  float scale=.5*float(N)/tiles[c];
+  vec3 dx=(at(p+x,c)-at(p-x,c))*scale;
+  vec3 dz=(at(p+z,c)-at(p-z,c))*scale;
+  vec3 n=cross(dz+vec3(0,0,1),dx+vec3(1,0,0));
+  vec2 slope=-n.xz/max(.3,n.y);
+  vec3 disp=at(p,c);
+  // First order inverse of the horizontal Gerstner displacement.
+  return vec4(disp.y-dot(slope,disp.xz),slope,dot(slope,slope));
 }
 void main(){
-  o0=patch_(1024.,.028,.2,.019,1.,.62);
-  o1=patch_(149.,.2,1.7,.030,20.,.95);
-  o2=patch_(19.7,1.7,15.,.030,50.,1.5);
+  wind=field(0);
+  ripple=field(1);
+  swell=field(2);
 }`

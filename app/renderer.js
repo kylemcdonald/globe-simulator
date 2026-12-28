@@ -3,6 +3,16 @@ import { flight } from './flight.js'
 import * as passes from './passes.js'
 import { coverage, mosaic, footprint } from './tiles.js'
 import { createSky, unpack } from './sky.js'
+import { N, bandTiles, epochOf, spectrum, trainTile } from './vendor/nalu/spectrum.js'
+
+// Nalu.js uses RMS slopes, lengths in meters and headings in degrees.
+const ocean = {
+  tiles: [64, 5.5, 512],
+  waves: 0.103, peak: 5.8, waveWidth: 0.815, direction: 140, spread: 0.73, crossing: 0.13,
+  swell: 0.033, wavelength: 34, swellWidth: 0.43, swellSpread: 0.305,
+  ripples: 0.02, rippleLength: 0.11, rippleSpread: 2.8,
+  tail: 0.036, tailTilt: 0.19, tailCut: 0.065,
+}
 
 // Width in km of the nested maps around the area in view. Each has a quarter of
 // the detail of the one before. The last one spans a hemisphere.
@@ -214,10 +224,15 @@ export async function createRenderer(canvas, progress = () => {}) {
     ),
   )
 
-  const [common, imageSource, observed, detail, deck] = await Promise.all(
-    ['earth.glsl', 'earth.frag', 'observed.glsl', 'cloud-lab/detail.glsl', 'deck.glsl'].map((f) => get(f).then((r) => r.text())),
+  const shaders = [
+    'earth.glsl', 'earth.frag', 'observed.glsl', 'cloud-lab/detail.glsl', 'deck.glsl',
+    'vendor/nalu/evolve.glsl', 'vendor/nalu/fft.glsl',
+  ]
+  const [common, imageSource, observed, detail, deck, evolve, fft] = await Promise.all(
+    shaders.map((f) => get(f).then((r) => r.text())),
   )
-  const frag = imageSource.replace('#include <deck>', () => deck)
+  const bands = `const int N=${N}; const vec3 tiles=vec3(${bandTiles(ocean).join(',')});\n`
+  const frag = bands + imageSource.replace('#include <deck>', () => deck)
   const seen = '#define OBSERVED\n' + observed.replace('#include <detail>', () => detail)
   const head = '#version 300 es\n' + common + '\n'
   const lit = /* A visible Sun drives lens scatter. Evaluate it once per frame. */ `
@@ -279,7 +294,9 @@ void main(){
     veilSeen: start(seen + passes.veil),
     unpack: start(unpack),
     shade: start(passes.shade),
-    waves: start(passes.waves),
+    evolve: start(bands + `const float trainTile=${trainTile}.,capillaryStrength=0.;\n` + passes.waveClock + evolve),
+    fft: start(bands + fft),
+    waves: start(bands + passes.waves),
     image: start(frag, lit),
     distant: start('#define DISTANT\n' + frag, lit),
     changing: start('#define DISTANT\n#define FADING\n' + frag, lit),
@@ -323,7 +340,17 @@ void main(){
   texture('shadeMap', array, gl.RGBA16F, SHADE, { layers: LAYERS })
   texture('previous', array, gl.RGBA16F, SHADE, { layers: LAYERS })
   const scratch = maps.previous
-  texture('waveMap', array, gl.RGBA16F, 512, { layers: 3, mip: true, wrap: true })
+  texture('waveMap', array, gl.RGBA16F, N, { layers: 3, mip: true, wrap: true })
+  // All three bands share the FFT. Borrow the scratch unit while computing
+  // waves so the final image still fits on a 16-sampler WebGL2 device.
+  const fftSize = [N, 3 * N]
+  const waveBuffer = () => {
+    texture('blank', gl.TEXTURE_2D, gl.RGBA32F, fftSize, { linear: false })
+    return maps.blank
+  }
+  const waveSeed = waveBuffer()
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, ...fftSize, gl.RGBA, gl.FLOAT, spectrum(ocean))
+  const swap = [waveBuffer(), waveBuffer()]
   texture('blank', gl.TEXTURE_2D, gl.RGBA8, 1)
 
   // White noise for the detail of observed clouds, and the texture learned from Sentinel-2.
@@ -664,10 +691,33 @@ void main(){
     if (sea === time) return
     sea = time
     detach('waveMap')
-    const l = use('waves')
-    gl.uniform1f(l.time, time)
-    target(512, [0, 1, 2].map((i) => [maps.waveMap, i]))
+    const { epoch, within } = epochOf(time)
+    const unit = slots.indexOf('blank')
+    const phase = use('evolve')
+    attach('blank', waveSeed)
+    gl.uniform1i(phase.seed, unit)
+    gl.uniform1i(phase.epoch, epoch)
+    gl.uniform1f(phase.seedTime, within)
+    target(fftSize, [[swap[0]]])
     triangle()
+    const transform = use('fft')
+    gl.uniform1i(transform.inputMap, unit)
+    let i = 0
+    for (const vertical of [0, 1]) {
+      gl.uniform1i(transform.vertical, vertical)
+      for (let stride = 2; stride <= N; stride *= 2) {
+        gl.uniform1i(transform.stride, stride)
+        attach('blank', swap[i])
+        i = 1 - i
+        target(fftSize, [[swap[i]]])
+        triangle()
+      }
+    }
+    gl.uniform1i(use('waves').inputMap, unit)
+    attach('blank', swap[i])
+    target(N, [0, 1, 2].map((i) => [maps.waveMap, i]))
+    triangle()
+    attach('blank')
     attach('waveMap')
     gl.generateMipmap(array)
   }

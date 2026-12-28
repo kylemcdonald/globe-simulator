@@ -113,6 +113,18 @@ The overview of a scan loads first, at 4 km. Finer tiles follow for the area in 
 
 The weather analysis supplies the cloud bases. Cloud under opaque ice is a guess. Ice can still look flat over intense storms, particularly near the edge of day.
 
+### Stratocumulus lighting
+
+The tops of shallow decks rise in groups. Limiting vertical shear in this layer keeps the smaller billows from stretching into long ridges. The height field also drives shadows and the bounds used to skip empty air.
+
+For downward, daylight views of low liquid clouds, [a small fast-clouds network](scripts/decks/README.md) estimates the sunlight and diffuse light that reach the camera. The targets come from CUDA path traces of the globe's own cloud volumes. The network runs once per visible ray in the browser. It blends back into the existing scattering calculation at grazing angles, near sunset, under high clouds and at low resolution. This lighting model is separate from Cloud lab's satellite detail model.
+
+### Sea and sand
+
+The near ocean uses the [Nalu.js spectral simulation](app/vendor/nalu/) from revision `a54a388`. It evolves three wave bands and recovers displacement with two-dimensional inverse FFTs. The globe converts the choppy surface into heights, slopes and a variance for waves smaller than a pixel. The globe supplies the reflected sky, subsurface color and wind-dependent roughness in distant views.
+
+Descent ends beside a modeled sandbar. Its contour sets the beach height, the attenuation of waves in shallow water and the location of the wash. The same water height determines both the ray intersection and how much dry sand is visible.
+
 ### Exposure
 
 The camera meters diffuse light from a 64 × 40 image and accounts for direct sunlight separately, using the visible solar disk and the angular field of the lens. This keeps the exposure stable as the Sun crosses the spaces between meter samples. Exposure eases toward a value that keeps bright cloud just below white. Dusk stays darker than noon. All views share one film response.
@@ -186,6 +198,8 @@ Calibration uses contrast-normalized RootSIFT matches, robust homography inlier 
 The browser check exercises controls, flights and the fading interface. It fails if more than 2% of a view burns out. It renders each frame at its original aspect ratio. It writes PNGs and `data/checks/comparison.csv` with the absolute difference of mean channel values and the RGB root-mean-square error after area averaging to 32 × 20 pixels. The latter emphasizes large-scale composition. All columns use 8-bit units. The images include features outside the scope of the model such as station hardware and optical effects. Use the comparison slider to inspect spatial mismatches.
 
 The browser check also replays three Pacific views at 2355 × 1359. In the two orbital views it compares frames with and without shadows to catch rings centered on the point below the camera. At cloud level it checks for abrupt color changes where wisps cross high ice. The renders are saved as `north.png`, `dateline.png` and `ice.png` in `data/checks/`.
+
+`python scripts/shore.py --bind 0.0.0.0` holds the camera, sunlight and exposure still while varying the wave clock through the landing. It checks that the dry beach stays put, the sea moves, the same instant can be replayed and the phase stays continuous across a 64-second epoch.
 
 `windows.py` renders nine places from the position of Sentinel-2 and compares them with what it saw. It needs the Sentinel windows from [Cloud globe](scripts/satellite/README.md).
 
