@@ -5,7 +5,6 @@ import math
 import sys
 from pathlib import Path
 
-import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -28,6 +27,7 @@ PLACES = {
     "seam": (32.6, -151.85),
 }
 ATLANTIC = {"angola", "benguela", "cape"}
+HELD_OUT = ("north", "angola", "date")
 # Azimuth of sunlight east of north, solar elevation, tilt, camera height, sensor width.
 LIGHTS = [
     (-83, 34, 0, 16, 1.0),
@@ -63,7 +63,7 @@ VOLUME = """
 """
 # Radiance of the liquid cloud alone in units of incident solar irradiance.
 # Gamma encoding preserves the small values of the shadowed regions.
-RADIANCE = """
+FEATURES = """
     if(survey && seaTime <= -3.){
       vec4 a,b,d;
       deckInputs(c,eye+rd*c.depth,rd,c.depth*pixel,a,b,d);
@@ -71,6 +71,8 @@ RADIANCE = """
                     seaTime == -5.?vec3(b.zw,d.x):d.yzw;
       frag=vec4(clamp(channels,0.,1.),1.);return;
     }
+"""
+RADIANCE = """
     if(survey && seaTime == -2.){
       float h=max(0.,altitude(eye+rd*c.depth)),mu=dot(zenith(eye+rd*c.depth),sun);
       float light=c.light.g/max(.01,solar(h,mu).g);
@@ -79,12 +81,19 @@ RADIANCE = """
 """
 
 
-def instrument(shader, network=False):
-    if not network:
-        shader = shader.replace("    lightDeck(c,eye,rd);", "")
-    return shader.replace("  if(picture){", VOLUME + "  if(picture){").replace(
-        "    ice(c,eye,rd,end);", RADIANCE + "    ice(c,eye,rd,end);"
-    )
+def instrument(shader, network=False, features=True):
+    def insert(text, marker, code):
+        if text.count(marker) != 1:
+            raise ValueError(f"Expected one shader insertion point at {marker}")
+        return text.replace(marker, code + marker)
+
+    shader = insert(shader, "  if(picture){", VOLUME)
+    # Collect the analytical light and its inputs before inference, or
+    # the shipped result after inference. Both precede the high ice layer.
+    marker = "    lightDeck(c,eye,rd);"
+    if network or marker not in shader:
+        marker = "    ice(c,eye,rd,end);"
+    return insert(shader, marker, (FEATURES if features else "") + RADIANCE)
 
 
 def sun_at(place, heading, up):
@@ -103,17 +112,17 @@ def sun_at(place, heading, up):
 def view(name, idx, side):
     where = PLACES[name]
     az, up, tilt, height, sensor = LIGHTS[idx]
-    return dict(
-        id=0,
-        camera=[*where, height, tilt, 0, 0, 35],
-        size=[side, side],
-        sun=sun_at(where, az, up),
-        utc="2025-03-26T09:00:00Z" if name in ATLANTIC else "2025-03-10T20:28:00Z",
-        options=dict(mapOrigin=where, sensor=sensor, stops=-2.55),
-    )
+    return {
+        "id": 0,
+        "camera": [*where, height, tilt, 0, 0, 35],
+        "size": [side, side],
+        "sun": sun_at(where, az, up),
+        "utc": "2025-03-26T09:00:00Z" if name in ATLANTIC else "2025-03-10T20:28:00Z",
+        "options": {"mapOrigin": where, "sensor": sensor, "stops": -2.55},
+    }
 
 
-def capture(shot, dest, place, keys, side, volume, network):
+def capture(shot, dest, place, keys, side, volume, features):
     if volume:
         data = view(place, 0, side)
         data.update(size=[4096, 3072], time=-1)
@@ -139,7 +148,7 @@ def capture(shot, dest, place, keys, side, volume, network):
         radiance = shot(**data, time=-2)[:, :, ::-1].astype("f") / 255.0
         radiance[:, :, 0] **= 2
         np.save(dest / f"{key}.npy", radiance)
-        if network:
+        if not features:
             continue
         features = [shot(**data, time=t)[:, :, ::-1] for t in (-3, -4, -5, -6)]
         np.save(dest / f"{key}-features.npy", np.dstack(features))
@@ -153,7 +162,7 @@ def capture(shot, dest, place, keys, side, volume, network):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--out", type=Path, default=OUT / "raw")
+    p.add_argument("--out", type=Path)
     p.add_argument("--places", nargs="+", default=list(PLACES))
     p.add_argument("--lights", type=int, nargs="+", default=list(range(len(LIGHTS))))
     p.add_argument("--size", type=int, default=256)
@@ -165,9 +174,12 @@ if __name__ == "__main__":
     p.add_argument("--skip-volume", action="store_true")
     p.add_argument("--bind", default="127.0.0.1")
     args = p.parse_args()
+    if args.out is None:
+        args.out = OUT / ("shader" if args.network else "raw")
     args.out.mkdir(parents=True, exist_ok=True)
     with stage(
-        edits=[("earth.frag", lambda s: instrument(s, args.network))], bind=args.bind
+        edits=[("earth.frag", lambda s: instrument(s, args.network, not args.network))],
+        bind=args.bind,
     ) as shot:
         for place in args.places:
             capture(
@@ -177,5 +189,5 @@ if __name__ == "__main__":
                 args.lights,
                 args.size,
                 not (args.skip_volume or args.network),
-                args.network,
+                not args.network,
             )

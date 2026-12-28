@@ -3,7 +3,6 @@
 import argparse
 
 import numpy as np
-
 from stills import stage
 
 
@@ -16,7 +15,7 @@ def check(shot):
             time=22,
             id=0,
             size=[972, 972],
-            options=dict(stops=-0.06, time=t),
+            options={"stops": -0.06, "time": t},
         ).astype(np.int16)
 
     frames = np.stack([render(t) for t in np.linspace(10.5, 14.5, 21)])

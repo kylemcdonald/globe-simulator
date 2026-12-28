@@ -9,12 +9,10 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from capture import HELD_OUT, LIGHTS, OUT, PLACES
 from torch import nn
 
-from capture import OUT, PLACES, LIGHTS
-
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-HELD_OUT = {"north", "angola", "date"}
 
 
 def samples(name):

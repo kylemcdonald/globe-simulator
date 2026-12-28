@@ -4,7 +4,7 @@ import argparse
 import subprocess
 from pathlib import Path
 
-from capture import OUT, LIGHTS, PLACES
+from capture import LIGHTS, OUT, PLACES
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)

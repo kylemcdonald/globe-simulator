@@ -43,3 +43,39 @@ of the exported shader including its blend, against the simulated reference.
 | Southeast Atlantic | 0.03058 | 0.01551 |
 | International Date Line | 0.02505 | 0.01123 |
 | North Pacific | 0.02404 | 0.01144 |
+
+## Visual comparisons
+
+After the evaluation above, run the following from a checkout with commit
+`6ed7eff` available in the local history.
+
+```sh
+python3 scripts/decks/compare.py --bind 0.0.0.0
+```
+
+This writes the comparison page and images to `data/decks/review/`. The
+historical shaders run through a temporary browser route. The checkout stays
+on the current version. The three color pairs at 16 km use the same Sun and
+camera as the grayscale pairs. The wider orbital views use two Pacific
+regression cameras and the camera that opens the Atlantic shot in the film.
+
+The grayscale views show the green channel of the liquid layer with a shared
+square-root display curve. First compare the original lighting and its trace.
+Then compare the revised geometry with conventional lighting and with learned
+lighting. Those two views share the same 8,192-path reference. Use
+`--reuse` to rebuild the page with existing 512 px traces and radiance captures.
+The table uses the separate eight-view evaluation data.
+
+The page also shows a film link when `orbital-2160.mp4` is present and a
+shoreline comparison when `shore.mp4` is present. To make the latter from the
+two sets of 10-bit masters, set `BEFORE` and `AFTER` to the corresponding
+`shots-2160-8` directories. Both excerpts cover 9.7–13.7 seconds of Descent.
+
+```sh
+ffmpeg -ss 9.7 -t 4 -i "$BEFORE/19-descent.mkv" \
+  -ss 9.7 -t 4 -i "$AFTER/19-descent.mkv" \
+  -filter_complex '[0:v]crop=2160:1008:0:544,scale=1080:504:flags=lanczos[a];[1:v]crop=2160:1008:0:544,scale=1080:504:flags=lanczos[b];[a][b]hstack=inputs=2,format=yuv420p[result]' \
+  -map '[result]' -an -map_metadata -1 -c:v libx264 -preset fast -crf 15 \
+  -colorspace bt709 -color_trc bt709 -color_primaries bt709 -movflags +faststart \
+  data/decks/review/shore.mp4
+```

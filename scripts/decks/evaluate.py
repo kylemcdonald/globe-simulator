@@ -4,8 +4,7 @@ import argparse
 from pathlib import Path
 
 import numpy as np
-
-from capture import LIGHTS, OUT
+from capture import HELD_OUT, LIGHTS, OUT
 
 
 def errors(name, base, shader):
@@ -20,16 +19,21 @@ def errors(name, base, shader):
         yield np.abs(np.stack([old[:, :, 0] - ref, new[:, :, 0] - ref], 2)[mask])
 
 
+def measure(name, base=OUT / "raw", shader=OUT / "shader"):
+    err = np.concatenate(list(errors(name, base, shader)))
+    before, after = err.mean(0, dtype=np.float64)
+    return len(err), before, after
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--reference", type=Path, default=OUT / "raw")
     p.add_argument("--shader", type=Path, default=OUT / "shader")
     args = p.parse_args()
-    for name in ["angola", "date", "north"]:
-        err = np.concatenate(list(errors(name, args.reference, args.shader)))
-        before, after = err.mean(0, dtype=np.float64)
+    for name in HELD_OUT:
+        count, before, after = measure(name, args.reference, args.shader)
         print(
-            f"{name} {len(err):,} rays, MAE {before:.5f} -> {after:.5f} ({1 - after / before:.1%} reduction)"
+            f"{name} {count:,} rays, MAE {before:.5f} -> {after:.5f} ({1 - after / before:.1%} reduction)"
         )
         if not (0 <= after < before):
             raise SystemExit("No improvement against path tracing")
