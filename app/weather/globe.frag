@@ -260,7 +260,7 @@ float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,vec
         vec3 q0=q+.072*warp+.035*patches.yzw;
         float m=.56*swell(q0*1.92)+.44*swell(q0.yzx*3.89)+.27*swell(q0.zxy*7.4);
         float side=m-.65*swell((q0+.12*dir)*1.92);
-        float cap=mean-.031+(.055+1.17*sigma)*(.84*body+.71*m+.21*side+.66*small);
+        float cap=mean-.082+(.058+1.17*sigma)*(.95*body+.60*m+.18*side+.46*small);
         lum=mix(lum,cap,fine*shapes.y);
     }
     if(shapes.w>.001) {
@@ -280,15 +280,22 @@ float formation(vec3 p,float foot,vec4 met,float ice,float mask,float coarse,vec
     }
     // Elongated translucent clouds can be low. Preserve the red-band
     // filaments even where the ice retrieval is weak.
-    float linear=ramp(.48,1.36,height)*(1.-ramp(2.72,3.83,height))*(1.-ramp(.041,.076,sigma))*(1.-ice)
-                *ramp(.185,.34,met.r)*(1.-ramp(.64,.91,met.r))*(1.-coarse);
+    float linear=ramp(.48,1.36,height)*(1.-ramp(2.72,3.83,height))*(1.-ramp(.041,.074,sigma))*(1.-ice)
+                *ramp(.185,.34,met.r)*(1.-ramp(.47,.70,met.r))*(1.-coarse);
+    // At regional zoom, where a low sheet spans many pixels, keep the
+    // visible-band gradients until the smaller puffs can be resolved.
+    float regional=ramp(.032,.102,foot)*(1.-ramp(.24,.50,foot));
+    float sheet=regional*(1.-coarse)*(1.-ice)*ramp(.18,.42,met.r)
+              *(1.-ramp(.68,.84,met.r))*(1.-ramp(.044,.076,sigma))
+              *(1.-ramp(2.82,4.22,height))*ramp(.17,.38,vicinity);
+    linear=max(linear,sheet);
     if(linear>.001){
         vec2 along=vec2(context.w,-context.z)/max(.031,length(context.zw));
         vec2 plane=(uv-.5)*10848.+shift;
         float wisp=.84*brushed(plane,along,1.08)+.36*brushed(plane*2.56,along,1.10);
-        float sheet=.39*mean+.61*(met.r-.037)+(.020+.34*sigma)*wisp
+        float filament=.39*mean+.61*(met.r-.037)+(.020+.34*sigma)*wisp
                     +.37*sigma*cluster+.43*sigma*small;
-        lum=mix(lum,sheet,.94*linear*fine);
+        lum=mix(lum,filament,.94*linear*fine);
     }
     float through=ramp(3.,6.0,height)*ramp(.009,.037,sigma)*(1.-ramp(.26,.5,mean))*(1.-ice)*(1.-coarse);
     if(through>.001) {
@@ -456,7 +463,10 @@ void main() {
     // Warm sunlit slopes and blue diffuse skylight in shaded folds.
     rgb+=vec3(-.055,-.011,.047)*clamp(ridge,-1.,1.)*ramp(.24,.62,y);
     // Composite cloud radiance from the two heights in back-to-front order.
-    rgb=mix(rgb,vec3(.979,.98,.998),upper);
+    float veil=ramp(.035,.147,upper)*(1.-ramp(.203,.53,upper));
+    // Diffuse fill limits the contrast seen through thin ice.
+    rgb=mix(rgb,vec3(.18,.20,.24),.154*veil*(1.-ramp(.72,.97,y)));
+    rgb=mix(rgb,vec3(.979,.98,.998),upper*(1.-.093*veil));
     // Night coverage remains legible in cool reflected light.
     float sunlight=ramp(-.20,.38,mu);
     vec3 ambient=mix(vec3(.44,.54,.69),vec3(1.),sunlight);
