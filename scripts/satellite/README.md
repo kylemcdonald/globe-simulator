@@ -12,7 +12,7 @@ The globe is an archived weather snapshot on 10 March 2025. The times and source
 * The rest of Earth uses [NOAA GridSat-B1](https://www.ncei.noaa.gov/products/climate-data-records/geostationary-IR-channel-brightness-temperature) infrared at 21:00 UTC, blended with [GFS](https://registry.opendata.aws/noaa-gfs-bdp-pds/) low, middle and high cloud forecasts valid at 20:00 UTC. GFS fills gaps and the poles. Beyond GOES, both observation switches show the thermal mosaic with modeled gaps. The lower spatial resolution and the time offset limit confidence across the transition.
 * The overview blends over a NASA Earth basemap with simulated illumination. Visible texture below sensor resolution is an estimate everywhere. The model was trained on daytime ocean scenes. The land, night and polar estimates have no equivalent validation. The globe is a top-down rendering on a sphere. The separate regional lab supports an oblique view and short-term advection. Neither simulates global cloud evolution.
 
-`disk.py` retrieves 19 complete ABI files for this snapshot plus the infrared mosaic. It predicts fine-scale statistics in overlapping blocks, then reduces them to a 21,696² ABI grid. The browser starts with a 2,712² overview, a thermal and cloud-properties map, and a 4,096 × 2,048 world map. The texture cache streams two higher levels of 678² tiles with four pixels of real adjacent data on all sides. It holds 16 tiles per level and another 16 for B04, B05 and two components of B04 optical flow. These arrive together with the 2 km tiles. The shader projects geodetic coordinates into GOES fixed-grid scan angles, blends levels and fades to the parent level at temporarily missing edges. Three projections of the shared procedural fields keep the texture continuous at the date line and poles.
+`disk.py` retrieves 19 complete ABI files for this snapshot plus the infrared mosaic. It predicts fine-scale statistics in overlapping blocks, then reduces them to a 21,696² ABI grid. The browser starts with a 2,712² overview, a thermal and cloud-properties map, and a 4,096 × 2,048 world map. The texture cache streams two higher levels of 678² tiles with four pixels of real adjacent data on all sides. It holds 16 tiles per level. The 2 km level also has 16 slots for B04, B05 and two components of B04 optical flow, plus 16 slots for two estimated heights and a strand direction. All three maps for each location arrive together. The shader projects geodetic coordinates into GOES fixed-grid scan angles, blends levels and fades to the parent level at temporarily missing edges. Three projections of the shared procedural fields keep the texture continuous at the date line and poles.
 
 ### Compare the live globe with Sentinel-2C
 
@@ -22,7 +22,9 @@ Drag, pinch, double-click or scroll on either image. Both images use one center 
 
 `passes.py` retrieves windows of B04, B03 and B02 from eight Copernicus Sentinel-2C L2A granules. Each RGB sample covers 10 m in the 6,371 km sphere’s orthographic center plane. The script transforms plane coordinates to native UTM coordinates and samples each channel, then applies the fixed display stretch used in Cloud lab. It exports 34 MiB of WebP images, previews and metadata to `data/globe/public/passes`. The full-size WebPs use quality 95. Contains modified Copernicus Sentinel data 2025. Sentinel timestamps are 128 to 281 seconds later than the estimated local GOES scan. Wind and the different viewing angles can displace clouds between panes. The comparison uses the same geography without fitting the images to each other.
 
-The globe estimates two layers in daylight close-ups over GOES coverage. The cirrus band B04 constrains upper opacity. The B05 return and residual visible brightness help preserve lower clouds seen through thin ice. The shader projects the upper layer separately at an estimated 9.4–13 km, then shades the underlying scene through that layer. Its strands follow the local motion of B04 between scans. The lower layer keeps the GOES location. In a comparison the upper layer drifts by the estimated time offset to Sentinel. In ordinary globe mode it stays at the GOES time. The inferred opacity, height and movement are approximate. Little information survives beneath opaque cloud. Only the time and location of a Sentinel observation enter the globe simulation.
+The globe estimates two layers in daylight close-ups over GOES coverage. The cirrus band B04 constrains upper opacity. B05, B13 and residual visible brightness help preserve lower clouds seen through thin ice. The two heights are spatially weighted estimates from the GOES cloud-top height product. The low estimate gives more weight to nearby low tops with little ice signal. The upper estimate emphasizes high tops with an ice signature. Where measurements are missing, they approach 1.42 km and 10.5 km respectively. Cloud cover is estimated separately.
+
+The shader uses the native B02 structure tensor for the direction of ice strands. It estimates the axis of the fine visible structure after subtracting the broader brightness gradient. B04 optical flow supplies the movement of high ice. In comparison mode, low cloud uses the local mean 925 hPa GFS wind over nine forecast cells. Both estimated layers drift toward the reference time, with their fine texture and shadows attached. The globe uses the pass time, location and viewing angles from Sentinel metadata for projection. No Sentinel pixels enter the renderer. The two scans and viewing geometry cannot recover what is hidden under opaque cloud.
 
 Nearby GOES brightness distinguishes an isolated heap from an extended deck. Smooth overlapping swells give continuous shading through cloud banks. Low clouds with a weak ice signal and smooth visible gradients can also form elongated streaks. The thermal and forecast fallback receives gentler detail. The two-layer estimate runs independently of the regional model.
 
@@ -34,12 +36,12 @@ The table reports mean absolute differences from Sentinel in percentage points, 
 
 | Image statistic | Earlier globe | Current globe |
 | --- | ---: | ---: |
-| Bright fraction of the frame | 1.32 | 0.97 |
-| Small share | 2.59 | 2.54 |
-| Large share | 5.63 | 5.30 |
-| Interior share | 4.78 | 3.22 |
+| Bright fraction of the frame | 0.97 | 0.94 |
+| Small share | 2.54 | 2.42 |
+| Large share | 5.30 | 4.80 |
+| Interior share | 3.22 | 2.67 |
 
-All four mean errors decreased. The largest change was in the share of bright area far from any boundary. Small share improved for two of the three seeds. The third had more bright area in tiny fragments than expected in some scenes.
+All four mean errors decreased. The largest improvement was in the share of bright areas larger than 4 km². Error in the small share decreased in two of the three seeds.
 
 ### Overlapping clouds and shading
 
@@ -47,15 +49,19 @@ All four mean errors decreased. The largest change was in the share of bright ar
 
 | View and measurement | Earlier | Current | Sentinel-2C |
 | --- | ---: | ---: | ---: |
-| High plume, central 16 km, bright area | 24.00% | 53.41% | 48.87% |
-| Storm canopy, southeast 16 km, very bright area | 16.01% | 8.92% | 6.28% |
-| Cloud bank, southern 16 km, bright area | 6.60% | 16.89% | 16.85% |
-| Cloud bank, central 8 km, fine contrast | 1.03% | 0.44% | 0.33% |
-| Cloud bank, central 8 km, medium contrast | 1.38% | 0.90% | 0.92% |
-| Sparse cumulus, northeast 8 km, very bright area | 0.98% | 0.47% | 0.46% |
-| Sparse cumulus, northeast 8 km, fine contrast | 0.85% | 0.69% | 0.68% |
+| High plume, central 16 km, bright area | 53.41% | 49.51% | 48.87% |
+| Storm canopy, southeast 16 km, very bright area | 8.92% | 7.30% | 6.28% |
+| Cloud bank, southern 16 km, bright area | 16.89% | 16.63% | 16.85% |
+| Cloud bank, central 8 km, fine contrast | 0.44% | 0.44% | 0.33% |
+| Cloud bank, central 8 km, medium contrast | 0.90% | 0.92% | 0.92% |
+| Sparse cumulus, northeast 8 km, very bright area | 0.47% | 0.46% | 0.46% |
+| Sparse cumulus, northeast 8 km, fine contrast | 0.69% | 0.69% | 0.68% |
 
-These are targeted diagnostics on the development scenes. In the Storm canopy crop, the brightest highlights improved but the area above 38% of white fell from 40.54% to 37.76%, versus 43.23% in Sentinel. The High plume crop still has excess fine contrast, and the wisps in the southern Cloud bank differ in direction from the image. The script saves all four measures and the exact crop coordinates in `data/globe/overlap.json`.
+The following close-ups use seeds 1–5. The comparison measures each render independently. These are development examples.
+
+* In `?compare=canopy&km=16&x=12&y=-12`, the southern half exposes the lower deck. The fraction above 38% of white averaged 4.01% before and 11.94% after, versus 11.73% in Sentinel. Mean absolute error fell from 7.72 to 0.74 percentage points. Brightness is only a proxy for lower cloud in this area. In the full crop the updated simulation still undershoots total bright area and overstates the brightest highlights.
+* In `?compare=bank&km=16&x=5&y=-15`, measure the strands 2–9 km east and 19–23 km south of the scene center. The structure tensor of brightness filtered between 110 and 780 m gives an axis measured clockwise from horizontal. Its average moved from 47.28° to 18.96°, compared with 17.45° in Sentinel. Mean absolute angular error fell from 29.82° to 4.28°. Individual tendrils remain synthetic.
+* In `?compare=plume&km=16`, the updated bright fraction is closer, though fine contrast is still too strong. The script writes all measurements and crop coordinates to `data/globe/overlap.json`.
 
 ## Compare regional scenes
 
@@ -78,7 +84,7 @@ Choose **Cloud forms** in the GOES menu to see which shapes the renderer favors.
 | Test | 11 | Guadalupe, Aleutians, Samoa | Original geographic holdout |
 | New passes | 9 | Tahiti, Gulf of Alaska, east of Hawaiʻi | Follow-up on different dates and locations |
 
-* **NOAA GOES-18** comes from the [GOES open archive](https://registry.opendata.aws/noaa-goes/). Each sample has 11 full-disk ABI CMIP bands, 02, 04, 05, 06, 07, 08, 09, 10, 13, 15 and 16. A second B02 image brackets the target time. The six other products supply the clear-sky mask, top height and temperature, top phase, optical depth and particle size. See the [ABI band and scan description](https://www.nesdis.noaa.gov/our-satellites/currently-flying/goes-east-west/abi-scan-mode-information-and-channel-summary) and [NOAA cloud products](https://www.star.nesdis.noaa.gov/goesr/product_cp_cloud.php). The downloader reads spatial windows by HTTP range and retains the source URL, coordinates, units and quality flags in each NPZ.
+* **NOAA GOES-18** comes from the [GOES open archive](https://registry.opendata.aws/noaa-goes/). Each sample has 11 full-disk ABI CMIP bands, 02, 04, 05, 06, 07, 08, 09, 10, 13, 15 and 16. Second B02 and B04 images bracket the target time. The six other products supply the clear-sky mask, top height and temperature, top phase, optical depth and particle size. See the [ABI band and scan description](https://www.nesdis.noaa.gov/our-satellites/currently-flying/goes-east-west/abi-scan-mode-information-and-channel-summary) and [NOAA cloud products](https://www.star.nesdis.noaa.gov/goesr/product_cp_cloud.php). The downloader reads spatial windows by HTTP range and retains the source URL, coordinates, units and quality flags in each NPZ.
 * **Sentinel-2C** uses the [Earth Search L2A archive](https://registry.opendata.aws/sentinel-2-l2a-cogs/). Contains modified Copernicus Sentinel data 2025. The [Descent item](https://earth-search.aws.element84.com/v1/collections/sentinel-2-l2a/items/S2C_5LPK_20250310_0_L2A) illustrates the metadata. Each crop has 3,200 × 3,200 original RGB pixels from B04, B03 and B02 at 10 m. Display channels use `sqrt(clip(DN / 10500, 0, 1))`. We average the three display channels for brightness. This is a visual comparison with a surface product. The scores have no interpretation as calibrated cloud reflectance or absolute water content.
 * **Timing** uses a swath-based estimate of when GOES viewed each area, and the Sentinel item timestamp. The median absolute offset from the primary GOES observation is about 136 seconds, and the largest is 396 seconds. One missing height scan at Tuamotu led to using the other bracketing stack. The 10-minute full-disk scan start is earlier than the local observation. Neither camera has a precise per-cloud timestamp here.
 
@@ -93,7 +99,7 @@ Choose **Cloud forms** in the GOES menu to see which shapes the renderer favors.
    * The lab stretches bank cells along local brightness contours and motion. Low broken decks blend from a 430 m pattern toward a 1.75 km pattern. The globe uses smooth fields at several scales to avoid dark polygonal seams over continuous banks.
    * Thin ice uses strands that share a bend. In the lab, phase and ABI B04 weight the dominant orientation of the visible image. An aligned B02 feature or a B04 signal near ice can extend a wisp beyond the retrieved ice mask. Strongly aligned scenes allow more tightly focused strands. Across water, a little directional surface texture shows through transparent areas.
    * In the lab, warm B13 and a B05 return stronger than expected from B04 support a separate water cloud beneath thin ice. The model partitions optical depth between a wispy upper layer and independently textured lower clouds with a marine height prior. The overhead view multiplies the layer transmissions.
-6. `app/cloud-lab/clouds.frag` limits drift in local mean and variance with a low-pass correction. The overhead view shades optical columns and displaces shadows according to the Sun. The angled view uses two cached 1,536² column textures and a 112-step orthographic ray integral. At 3.1 km the ray switches from one texture to the other. Optical depth blends between the two profiles near the split. The two layers share the same regional drift field. The vertical profile and illumination are approximations. At 10 m spacing the overhead output has synthetic fine features. Its real positional information is limited by ABI and registration accuracy.
+6. `app/cloud-lab/clouds.frag` limits drift in local mean and variance with a low-pass correction. The overhead view shades optical columns and displaces shadows according to the Sun. The angled view uses two cached 1,536² column textures and a 112-step orthographic ray integral. At 3.1 km the ray switches from one texture to the other. Optical depth blends between the two profiles near the split. Separate 2 km grids of low and ice heights keep abrupt changes in the observed top from turning into vertical walls. The regional volume uses B02 flow for visible clouds and tracks high ice between two B04 scans. Forward and backward flows must agree and the image must have enough contrast. Sixteen of the 51 scenes support a distinct ice drift estimate. Eight also have enough unobstructed low cloud to estimate separate low drift. The renderer uses local visible motion where support is absent. Try `?scene=wisps&view=volume` or `?scene=bank&view=volume` and select **Play**. The vertical profile and illumination are approximations. At 10 m spacing the overhead output has synthetic fine features. Its real positional information is limited by ABI and registration accuracy.
 
 ## Line Islands and Kodiak close-ups
 
@@ -101,8 +107,8 @@ Choose **Cloud forms** in the GOES menu to see which shapes the renderer favors.
 
 | View and measurement | Earlier | Current | Sentinel-2C |
 | --- | ---: | ---: | ---: |
-| Narrow band, 12 km, fraction of dark pixels in bright regions | 6.64% | 5.98% | 6.69% |
-| Narrow band, upper third of the same view, bright fraction | 2.44% | 2.29% | 4.28% |
+| Narrow band, 12 km, fraction of dark pixels in bright regions | 5.98% | 5.69% | 6.69% |
+| Narrow band, upper third of the same view, bright fraction | 2.29% | 2.54% | 4.28% |
 | Thin streamers, 12 km, directional coherence at 100 m | 0.809 | 0.806 | 0.841 |
 | Thin streamers, 12 km, directional coherence at 50 m | 0.476 | 0.459 | 0.305 |
 | Thin streamers, central diagonal only, coherence at 50 m | 0.760 | 0.751 | 0.741 |
@@ -110,7 +116,7 @@ Choose **Cloud forms** in the GOES menu to see which shapes the renderer favors.
 | Bright cloud bank, 4 km, variation in cell contrast, percentage points | 0.517 | 0.517 | 0.613 |
 | Kodiak ice streaks, 12 km, directional coherence at 50 m | 0.937 | 0.937 | 0.932 |
 
-The narrow band test also runs seeds 1–5. The mean absolute error for dark gaps rose from 1.03 to 1.44 percentage points. In the upper third, where scattered puffs dominate, error in the fraction brighter than 38% of white stayed near 2.12 percentage points. The simulation misses some small clouds.
+The narrow band test also runs seeds 1–5. The mean absolute error for dark gaps fell from 1.44 to 1.29 percentage points. In the upper third, where scattered puffs dominate, error in the fraction brighter than 38% of white fell from 2.12 to 1.86 percentage points. The simulation misses some small clouds.
 
 * Open `/weather/?compare=line&km=12`. A 600 m Gaussian defines the local mean. Where it exceeds 55% of white, count pixels at least 15 percentage points darker than that mean. Shadows and edges also contribute to this proxy for holes.
 * Open `/cloud-lab/?scene=streamer&view=compare&km=12&x=4&y=7&before=1`. Coherence measures how strongly brightness gradients share an axis after Gaussian smoothing. It ranges from zero for isotropic gradients to one for parallel strands. The central strip runs from lower left to upper right and extends 1.91 km on either side. The whole image at 50 m is overly directional in the simulation. In the reference, sea texture contributes many fine edges outside the plume.
@@ -153,7 +159,7 @@ Average patch and edge distances decreased in both groups. Tone distance increas
 
 On the 11 original test scenes, average 10 m brightness error rose by 0.04 levels and bright area error rose by 0.22 percentage points. Both groups informed visual tuning, so the results describe these examples and cannot establish worldwide performance.
 
-On an RTX 5090 using Chromium and Vulkan the globe zoom test measured 60.0 animation callbacks per second over 120 intervals at 1,200 × 800 with a 95th-percentile interval of 16.7 ms. The animated Guadalupe deck test ran at 60.0 callbacks per second at 1,056 × 1,056. These are local measurements with data loaded. They exclude network startup and offline inference.
+On an RTX 5090 using Chromium and Vulkan the globe zoom test measured 60.0 animation callbacks per second over 120 intervals at 1,200 × 800 with a 95th-percentile interval of 16.8 ms. The animated Guadalupe deck test ran at 60.0 callbacks per second at 1,056 × 1,056. These are local measurements with data loaded. They exclude network startup and offline inference.
 
 ## Reproduce
 
@@ -173,7 +179,7 @@ python3 -m venv .venv
 python3 serve.py --port 4178
 ```
 
-Reuse an existing virtual environment and server if available. Downloads resume from complete files. The full globe step uses the source URLs from the Descent pass, the trained predictor and the GFS fields in `data/gfs`. It downloads that forecast with `scripts/analysis.py` if it is missing. Skip `disk.py` and `passes.py` for the regional viewer alone. Use `disk.py --pyramid-only` to rebuild the two tile levels from a completed `native.npy` and the source scans. Use `disk.py --layers-only` to add the B04 and B05 tiles to an existing installation with those scans. For a single pair use `download.py --only descent`. Training and the complete export need all scenes. If system cuDNN conflicts with a CUDA PyTorch wheel, give the matching libraries inside that environment priority for GPU commands. A CPU run also works. Hardware and dependency versions may change the exact checkpoint.
+Reuse an existing virtual environment and server if available. Downloads resume from complete files. The full globe step uses the source URLs from the Descent pass, the trained predictor and the GFS fields in `data/gfs`. It downloads that forecast with `scripts/analysis.py` if it is missing. Skip `disk.py` and `passes.py` for the regional viewer alone. Use `disk.py --pyramid-only` to rebuild the two tile levels from a completed `native.npy` and the source scans. For an existing globe with the original scans and `native.npy`, use `disk.py --layers-only` to add or refresh both companion maps. Rerun `passes.py` to add geometry and wind to the index. For a preexisting regional library, use `download.py --mode goes` to fetch missing cirrus scans, followed by `pack.py --controls-only` to compute the top and drift estimates. For a single pair use `download.py --only descent`. Training and the complete export need all scenes. If system cuDNN conflicts with a CUDA PyTorch wheel, give the matching libraries inside that environment priority for GPU commands. A CPU run also works. Hardware and dependency versions may change the exact checkpoint.
 
 In a second shell, set `LAB_URL` and `GLOBE_URL` to the running server’s `/cloud-lab/` and `/weather/` URLs. The browser tools accept `--browser` with a Chromium executable and `--vulkan` for hardware testing on compatible systems.
 
@@ -189,8 +195,8 @@ In a second shell, set `LAB_URL` and `GLOBE_URL` to the running server’s `/clo
 .venv/bin/python scripts/satellite/overlap.py "$GLOBE_URL"
 ```
 
-`evaluate.py` reads the actual WebGL output, benchmarks all four methods and exports 3,200 × 3,200 lossless PNG frames. No Sentinel image is opened inside that browser session. `verify.py` remeasures the saved images against uncompressed Sentinel data. It checks all 918 GOES input windows, confirms region separation, adds 10 m metrics and generates overlap diagrams. The two red baselines for 10 m metrics use CPU interpolation checked against the browser’s 1 km averages. `smoke.py` exercises scene selection, seed reproducibility, panning, motion, mobile layouts and the static fallback.
+`evaluate.py` reads the actual WebGL output, benchmarks all four methods and exports 3,200 × 3,200 lossless PNG frames. No Sentinel image is opened inside that browser session. `verify.py` remeasures the saved images against uncompressed Sentinel data. It checks all 969 GOES input windows, confirms region separation, adds 10 m metrics and generates overlap diagrams. The two red baselines for 10 m metrics use CPU interpolation checked against the browser’s 1 km averages. `smoke.py` exercises scene selection, seed reproducibility, panning, motion, independent layer velocities, mobile layouts and the static fallback.
 
-`previous.py` reads the renderer from Git revision `7d09d32` and renders seed 1 with the same input maps. Existing frames from that renderer can be supplied with `--saved DIRECTORY`. The globe test checks zoom anchoring, streamed levels, switching the detail and seed, observation layers, URL persistence, date line, polar regions, infrared fallback and mobile controls. It also opens all nine windows, pans both panes, tests the low and high layer switches and checks that changing the seed leaves the observation alone. `structure.py` and `forms.py` require the same Git revision and write measurements to `data/globe/structure.json` and `data/globe/forms.json`.
+`previous.py` reads the renderer from Git revision `7d09d32` and renders seed 1 with the same input maps. Existing frames from that renderer can be supplied with `--saved DIRECTORY`. The globe test checks zoom anchoring, streamed levels, switching the detail and seed, observation layers, URL persistence, date line, polar regions, infrared fallback and mobile controls. It also opens all nine windows, pans both panes, tests the low and high layer switches and checks that changing the seed leaves the observation alone. The globe tests `structure.py`, `forms.py` and `overlap.py` compare with revision `16e1e0c`. The lab still uses `7d09d32` for its previous overhead frames. The new motion and height estimates change the angled view only.
 
 The browser serves per-scene and aggregate results at `/cloud-lab/samples/metrics.json` and `/cloud-lab/samples/appearance.json`. To inspect one scene, select **This scene** below the viewer. If you change model weights or shaders, regenerate controls, renders, verification diagrams and metrics together. Use a new scene key if the source crop changes so cached values still refer to the correct observation.

@@ -23,7 +23,10 @@ def run(page, url):
         name = urlsplit(response.url).path.split("/")[-1]
         if name in ("globe.frag", "detail.glsl"):
             shader_requests[name] = response.request.all_headers().get("cache-control")
-        if name.startswith(("32-", "8-", "layers-", "profile-")) and response.status == 200:
+        if (
+            name.startswith(("32-", "8-", "layers-", "profile-"))
+            and response.status == 200
+        ):
             tiles.add(name.split("-")[0])
 
     page.on("response", record)
@@ -84,7 +87,10 @@ def run(page, url):
     idle()
     page.click("#dive")
     location = idle()
-    assert location["km"] == 24 and {"8", "32", "layers", "profile"} <= tiles, (location, tiles)
+    assert location["km"] == 24 and {"8", "32", "layers", "profile"} <= tiles, (
+        location,
+        tiles,
+    )
     assert page.inner_text("#kind") == "Procedural detail"
     assert "matched" in page.get_attribute("#compare", "class")
     first = shot()
