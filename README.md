@@ -13,7 +13,7 @@ python3 scripts/satellite/bundle.py
 python3 serve.py --port 4178
 ```
 
-The first command downloads the satellite scans to `app/sky/` and verifies them. It needs Python 3.11. Without the scans the app still runs, and the weather analysis draws all clouds.
+The first command downloads the high-resolution satellite scans to `app/sky/` and verifies them. It needs Python 3.11. Without the scans the app still runs with the bundled infrared maps and weather analysis.
 
 Open port 4178 on the server in a browser with WebGL 2 and graphics acceleration. Only `app/` is served. No build step, API key or package manager is needed. All other tour assets are in the repository. A static server can also serve this directory.
 
@@ -61,9 +61,9 @@ Every view, from the whole globe to the water line, uses the same cloud generato
 
 ### Cloud control maps
 
-These maps draw every cloud outside the reach of the satellite scans: the cities, the three views of southern Africa, the Indian Ocean at the terminator, and everything beyond the limb of the satellite. No place has rules of its own. The maps in `app/controls/` describe the air over the whole Earth, and shaders grow the kinds of cloud that such air supports.
+Beyond the edge of a GOES or Himawari scan, [NOAA GridSat-B1](https://doi.org/10.7289/V59P2ZKR) infrared observations locate storms and cloud banks. The maps in `app/controls/` describe the air over the whole Earth, and shaders grow the kinds of cloud that such air supports.
 
-The renderer rounds UTC to the nearest hour and loads four global maps from `app/controls/YYYYMMDDHH/`. The timestamp stays fixed while you explore. The cities use 24 April 2025, 16 UTC. The overview and Descent share 10 March 2025, 20 UTC, the hour of the main GOES-18 scan. The viewer loads maps on demand and keeps the flight's hour resident.
+The renderer rounds UTC to the nearest hour and loads five global maps from `app/controls/YYYYMMDDHH/`. The timestamp stays fixed while you explore. The cities use 24 April 2025, 16 UTC. The overview and Descent share 10 March 2025, 20 UTC, the hour of the main GOES-18 scan. The viewer loads maps on demand and keeps the flight's hour resident.
 
 `scripts/analysis.py` fetches archived NOAA GFS forecasts. `scripts/controls.py` takes a lead of one to six hours from the preceding forecast cycle so that time-averaged fields are available. It uses the same formulas everywhere.
 
@@ -73,6 +73,9 @@ The renderer rounds UTC to the nearest hour and loads four global maps from `app
 | `low.webp` | Top and base of low cloud, sheet or heaps, closed or open cells |
 | `deep.webp` | Base and depth of middle cloud, top of deep convection, cloud streets |
 | `wind.webp` | Wind near the ground and near the tropopause |
+| `thermal.webp` | Infrared contrast between the observed sky and the expected clear surface |
+
+To rebuild the infrared maps, install the satellite script dependencies and run `python scripts/satellite/infrared.py` after preparing the GFS fields. Each weather hour uses the nearest three-hourly GridSat mosaic, at most one hour away. The script samples the 0.07° infrared grid onto a 4,096 × 2,048 map, subtracts brightness temperature from estimated clear-sky temperature and encodes the square root of the difference. A cold patch relative to the ground favors high cloud and vigorous updrafts. Weak contrasts depend more on GFS, since infrared alone can miss low cloud. The weight falls to zero near 70° latitude. GFS also fills missing pixels. The clouds and their visible brightness are estimates. Changing the Sun relights this snapshot.
 
 | Cloud | Cause in the analysis | Typical places |
 |---|---|---|
@@ -103,7 +106,7 @@ Ten scans by GOES-16, GOES-18, GOES-19 and Himawari-9 cover the overview, Descen
 
 **Adjust → Satellite, Volume, Detail** or the G key shows the three stages. **Satellite** lays the raw picture on the globe. **Volume** has depth, light and shadow at the scale of the scan. **Detail** adds the rest.
 
-The overview of a scan loads first, at 4 km. Finer tiles follow for the area in view. Beyond the scan the clouds blend into those of the weather analysis.
+The overview of a scan loads first, at 4 km. Finer tiles follow for the area in view. Beyond the scan the clouds blend into the infrared and forecast reconstruction. In the satellite stage this area shows infrared contrast in grayscale with modeled gaps.
 
 Known limits: cloud under opaque ice is a guess. The bases of clouds come from the analysis, since no satellite here sees them. Over the Indian Ocean and near the edge of day, the ice layer can look like a flat plate.
 

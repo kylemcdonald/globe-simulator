@@ -89,7 +89,7 @@ void main(){
 // level hold one candidate cloud each, so clouds have fixed places without a list,
 // a seam or crowding at the poles.
 const lattice = `
-uniform sampler2D coverMap,lowMap,deepMap,windMap;
+uniform sampler2D coverMap,lowMap,deepMap,windMap,thermalMap;
 vec3 rnd3(ivec3 p,uint seed){
   uvec3 v=uvec3(p+1048576)+seed*uvec3(131u,57u,241u);
   v=v*1664525u+1013904223u;
@@ -115,6 +115,11 @@ vec3 noiseAt(vec3 n,float period,float foot){
 vec4 climate(sampler2D map,vec3 n,float foot){
   vec2 uv=vec2(atan(n.x,n.z)*(.5/PI)+.5,.5-atan(n.y,length(n.xz))/PI);
   return textureLod(map,uv,log2(max(1.,foot*float(textureSize(map,0).x)/(2.*PI*R)/max(.03,length(n.xz)))));
+}
+vec2 infrared(vec3 n,float foot){
+  float v=climate(thermalMap,n,foot).r;
+  float trust=smoothstep(.04,.17,v)*(1.-smoothstep(.91,.9397,abs(n.y)));
+  return vec2(sat((v-.18)/.82),trust);
 }
 // Wind near the ground or near the tropopause, with small meanders. Streets, waves, ice
 // trails and anvils follow it.
@@ -208,6 +213,25 @@ Air airAt(vec3 n,float foot){
   a.low.g=max(LOWEST+.02,a.low.g);
   return a;
 }
+// Infrared sees the cold tops at night as well as by day. A few kelvins
+// of contrast are ambiguous over land or a low deck, so keep more of the
+// forecast there. A very cold top locates ice even between forecast storms.
+void thermal(inout Air a,vec3 n,float foot){
+  vec2 ir=infrared(n,foot);
+  float trust=ir.y;
+  if(trust==0.)return;
+  float cold=95.*sq(ir.x);
+  float shallow=smoothstep(1.,12.,cold),middle=smoothstep(7.,32.,cold);
+  float ice=smoothstep(15.,59.,cold),storm=smoothstep(43.,85.,cold);
+  vec4 c=a.cover;
+  c.g=mix(c.g,c.g*(.74+.53*shallow)+.24*shallow*(1.-middle),.84);
+  c.r=mix(c.r,.5*middle+.2*ice,.66);
+  c.b=mix(c.b,.86*ice+.09*middle,.78);
+  c.a=max(c.a*(.42+.58*middle),storm*.83);
+  a.cover=mix(a.cover,clamp(c,0.,1.),trust);
+  a.deep.g=mix(a.deep.g,max(a.deep.g,.48+1.8*ice),trust*middle);
+  a.deep.b=mix(a.deep.b,max(a.deep.b,min(14.,cold/6.)),trust*ice);
+}
 void main(){
   vec4 w=levels[int(layer)];
   vec2 m=w.xy+(gl_FragCoord.xy/resolution-.5)*w.z;
@@ -218,13 +242,14 @@ void main(){
   // Winds fold the edges of the maps, which are only known every 14 km.
   vec3 fold=((noiseAt(n+.7,190.,foot)-MEAN)*44.+(noiseAt(n+.2,71.,foot)-MEAN)*22.)/R;
   Air a=airAt(normalize(n+fold),foot*.8);
+  thermal(a,normalize(n+.18*fold),foot);
   float base=a.low.g;
 #ifdef OBSERVED
   // Where a satellite sees the clouds, the forecast only tells the height of their base.
   Seen s=look(n,foot);
   a.cover*=1.-ramp(.1,.7,s.weight);
   base=mix(base,min(base,max(LOWEST+.02,s.low-.35)),s.weight);
-  a.deep.r=mix(a.deep.r,max(base+.6,s.high-.6),step(.1,s.weight));
+  a.deep.r=mix(a.deep.r,max(base+.6,s.high-.6),ramp(.12,.78,s.weight));
 #endif
   float vigor=a.cover.a;
   low=vec4(a.cover.g,a.low.r,a.cover.b,a.low.b);
@@ -273,6 +298,7 @@ void main(){
         vec3 d=(n-q)*R;if(dot(d,d)>size*size*3.8)continue;
         vec3 r=rnd3(id,uint(19+kind));
         Air k=airAt(q,8.);
+        thermal(k,q,8.);
         float room=k.deep.b-k.low.g,rise,radius;
         if(kind==0){
           if(r.x>.78*pow(k.cover.a,1.2))continue;
@@ -562,15 +588,19 @@ void main(){
   float height=max(deep,min(c.g-u.a,3.5)*(.25+.75*cover)*step(.003,c.r));
   height=mix(height,max(height,u.g+u.b-u.a),middle);
   frag=vec4(ice,1.-(1.-cover)*(1.-middle*.93),height,u.a);
+  if(picture>0.){
+    vec2 ir=infrared(home,texel);
+    frag.y=mix(frag.y,.14+.86*ir.x,ir.y);
+  }
 #ifdef OBSERVED
   Seen o=look(home,texel);
   if(o.weight>0.){
     Column k=columnOf(home,texel,o,u.a);
     frag.x+=k.ice;
-    frag.y=1.-(1.-frag.y)*(1.-k.cover);
+    if(picture>0.)frag.y=mix(frag.y,seenAt(o.uv,texel),o.weight);
+    else frag.y=1.-(1.-frag.y)*(1.-k.cover);
     // The step up to a tall cloud would draw an outline from afar. Brightness varies gradually.
     frag.z=max(frag.z,1.6*k.cover);
-    if(picture>0.)frag.y=mix(frag.y,seenAt(o.uv,texel),picture);
   }
 #endif
 }`

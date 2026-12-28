@@ -89,7 +89,7 @@
         <option value="" disabled selected>Explore a city</option>
       </select>
       <div id="stages" role="group" aria-label="How the clouds are made" hidden>
-        <button id="picture" title="The picture of the weather satellite, laid on the globe (G)"><span id="scan">Satellite</span></button>
+        <button id="picture" title="Satellite scan with GridSat infrared contrast beyond the disk and modeled gaps (G)"><span id="scan">Satellite</span></button>
         <button id="volume" title="Clouds with depth, light and shadow, at the scale of the satellite (G)">Volume</button>
         <button id="detail" title="With billows and wisps that the satellite cannot resolve (G)">Detail</button>
       </div>
@@ -163,8 +163,9 @@
       <p>
         Explore a WebGL Earth through 13 photographs from ISS Expedition 72. Where a geostationary
         satellite saw the scene, its scan places the clouds and gives their brightness and height.
-        Detail finer than the scan has statistics learned from Sentinel-2. Elsewhere, moisture,
-        instability, inversions and wind from a weather analysis decide which clouds form. Every
+        Detail finer than the scan has statistics learned from Sentinel-2. Beyond its edge,
+        infrared observations locate cloud banks and storms. A weather forecast supplies their
+        structure and fills gaps, including the poles. Every
         cloud is a volume that can be visited, from orbit down to the water. Camera angles are
         fitted estimates. Select Compare to drag between images.
         Difference shows the absolute RGB difference, with closer matches appearing darker. Descent
@@ -203,7 +204,8 @@
         <a href="https://eol.jsc.nasa.gov/" target="_blank" rel="noreferrer">NASA JSC</a>. Orbit data via
         <a href="https://wheretheiss.at/" target="_blank" rel="noreferrer">Where the ISS at?</a> Weather analysis from
         <a href="https://registry.opendata.aws/noaa-gfs-bdp-pds/" target="_blank" rel="noreferrer">NOAA GFS</a>.
-        Satellite scans from <a href="https://registry.opendata.aws/noaa-goes/" target="_blank" rel="noreferrer">NOAA GOES</a>
+        Satellite scans from <a href="https://doi.org/10.7289/V59P2ZKR" target="_blank" rel="noreferrer">NOAA GridSat-B1</a>,
+        <a href="https://registry.opendata.aws/noaa-goes/" target="_blank" rel="noreferrer">NOAA GOES</a>
         and <a href="https://registry.opendata.aws/noaa-himawari/" target="_blank" rel="noreferrer">JMA Himawari-9</a>.
         Cloud detail learned from modified Copernicus Sentinel data 2025. Global
         maps adapted from

@@ -26,7 +26,7 @@ const imageMaps = ['transMap', 'bounceMap', 'waveMap', 'windMap', 'oldWind', 'la
 const slots = ['fieldMap', 'shadeMap', 'peakMap', 'noiseMap', 'veilMap', ...imageMaps]
 slots.push('blank', 'weatherMap', 'rawMap', 'previous', 'coverMap', 'lowMap', 'deepMap', 'cirrusMap', 'clearMap')
 // What a satellite saw. See sky.js and observed.glsl.
-slots.push('skyDisk', 'skyWide', 'skyNear', 'structure', 'grainMap')
+slots.push('skyDisk', 'skyWide', 'skyNear', 'structure', 'grainMap', 'thermalMap')
 
 async function get(path) {
   const res = await fetch(path)
@@ -143,9 +143,15 @@ export async function createRenderer(canvas, progress = () => {}) {
     const directory = new Date(hour * 3600000).toISOString().slice(0, 13).replace(/\D/g, '')
     const record = {}
     analyses.set(hour, record)
-    record.pending = Promise.all(['cover', 'low', 'deep', 'wind'].map(async (name) => {
+    record.pending = Promise.all(['cover', 'low', 'deep', 'wind', 'thermal'].map(async (name) => {
       const slot = name + 'Map'
-      const tex = await upload('controls/' + directory + '/' + name + '.webp', false, true, slot)
+      const path = 'controls/' + directory + '/' + name + '.webp'
+      // Older collections have just the forecast. Never reuse a different hour's infrared map.
+      const tex = await upload(path, name === 'thermal', true, slot).catch((error) => {
+        if (name !== 'thermal') throw error
+        console.warn(error.message)
+      })
+      if (!tex) return [slot, undefined]
       return [slot, { tex, target: gl.TEXTURE_2D }]
     })).then((entries) => { record.fields = Object.fromEntries(entries) })
     return record.pending
@@ -172,7 +178,7 @@ export async function createRenderer(canvas, progress = () => {}) {
     for (const [key, old] of analyses) {
       if (analyses.size <= 3) break
       if (!old.fields || key === initial || key === active || key === prior || key === hour) continue
-      for (const map of Object.values(old.fields)) gl.deleteTexture(map.tex)
+      for (const map of Object.values(old.fields)) if (map) gl.deleteTexture(map.tex)
       analyses.delete(key)
     }
   }
@@ -186,7 +192,7 @@ export async function createRenderer(canvas, progress = () => {}) {
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT)
         return tex
       },
-      // Without the satellite data the forecast draws every cloud.
+      // Without the high-resolution scans the infrared and forecast maps still work.
       () => {},
     ),
   )
@@ -526,7 +532,8 @@ void main(){
   }
   // Directions from the center of the Earth to a grid of points in one of the nested maps.
   function within([x, z, size]) {
-    const out = [], m = state.world, last = size > 5000 ? 0 : 12
+    if (size > 5000) return [] // The two widest levels use only the disk overview.
+    const out = [], m = state.world, last = 12
     for (let j = 0; j <= last; j++)
       for (let i = 0; i <= last; i++) {
         const u = x + (i / last - 0.5) * size, v = z + (j / last - 0.5) * size
@@ -967,15 +974,23 @@ void main(){
   let anchor
   function settle(cam) {
     const p = footprint(cam)
-    const spot = unit((p.lat * 180) / Math.PI, (p.lon * 180) / Math.PI)
-    // Share the frame of the recorded flight around its landing.
-    if (Math.acos(clamp(spot[0] * landing[3] + spot[1] * landing[4] + spot[2] * landing[5], -1, 1)) * R < 1500) {
+    const eye = unit(cam[0], cam[1])
+    const target = unit(p.lat / rad, p.lon / rad)
+    // The whole visible cap must fit in the outer stereographic map, even
+    // when the center ray grazes the limb. Allow for clouds beyond the horizon.
+    const half = 2 * Math.atan(SIZES[LEVELS - 1] / (4 * R))
+    const room = half - Math.acos(R / (R + cam[2])) - Math.acos(R / (R + TOP))
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    const fits = (n) => dot(eye, n) >= Math.cos(room)
+    const spot = fits(target) ? target : eye
+    const beach = landing.slice(3, 6)
+    if (fits(beach) && dot(spot, beach) > Math.cos(1500 / R)) {
       anchor = undefined
       return landing
     }
     const limit = cam[2] > 3000 ? 1400 : cam[2] < 60 ? 600 : 2200
-    if (!anchor || Math.acos(clamp(spot[0] * anchor.spot[0] + spot[1] * anchor.spot[1] + spot[2] * anchor.spot[2], -1, 1)) * R > limit)
-      anchor = { spot, world: frame((p.lat * 180) / Math.PI, (p.lon * 180) / Math.PI) }
+    if (!anchor || !fits(anchor.spot) || dot(spot, anchor.spot) < Math.cos(limit / R))
+      anchor = { spot, world: spot === eye ? frame(cam[0], cam[1]) : frame(p.lat / rad, p.lon / rad) }
     return anchor.world
   }
   function render(s, cam, opts = {}, region = regionAt(s, cam)) {
