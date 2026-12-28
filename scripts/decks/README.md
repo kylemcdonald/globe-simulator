@@ -63,7 +63,7 @@ This writes the comparison page and images to `data/decks/review/`. The
 historical shaders run through a temporary browser route. The checkout stays
 on the current version. The three color pairs at 16 km use the same Sun and
 camera as the grayscale pairs. The wider orbital views use two Pacific
-regression cameras and the camera that opens the Atlantic shot in the film.
+regression cameras and the camera from the earlier South Atlantic sequence.
 
 The grayscale views show the green channel of the liquid layer with a shared
 square-root display curve. First compare the original lighting and its trace.
@@ -76,6 +76,8 @@ The page also shows a film link when `globe-2160.mp4` is present and a
 shoreline comparison when `shore.mp4` is present. To make the latter from the
 two sets of 10-bit masters, set `BEFORE` and `AFTER` to the corresponding
 `shots-2160-8` directories. Both excerpts cover 9.7–13.7 seconds of Descent.
+The original films used shot 19 for Descent. For the shorter cut, use
+`13-descent.mkv` for the corresponding input.
 
 ```sh
 ffmpeg -ss 9.7 -t 4 -i "$BEFORE/19-descent.mkv" \

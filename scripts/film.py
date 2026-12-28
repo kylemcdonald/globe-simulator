@@ -1,8 +1,8 @@
 """Render the demo film: every shot in film.js, frame by frame, with motion blur.
 
 The page averages several exposures per frame and sends 10-bit pixels back. Each shot
-becomes a master file, and the last step joins them. Nothing in app/ changes. The two
-small shader edits below exist only in the copies served to this page.
+becomes a master file, and the last step joins them. The shader edits below exist
+only in the copies served to this page.
 
 The film needs the scans in app/sky, the photographs in references/ and the Sentinel-2
 window from passes.py in data/globe/public.
@@ -35,10 +35,38 @@ os.environ["TMPDIR"] = str(OUT / "tmp")
 PAGE = """<!doctype html><meta charset="utf-8"><title>Film</title>
 <script type="importmap">{"imports":{"three":"./vendor/three.core.min.js"}}</script>
 <body><script type="module" src="film.js"></script>"""
+# Read the same satellite grid and tile addresses as the cloud builder. At close
+# range the film can afford one more sampler to bypass both the interpolation of
+# the scan and the subsequent resampling of the intermediate cloud maps.
+observed = (ROOT / "app/observed.glsl").read_text()
+GRID = observed[observed.index("vec3 gridAt("):observed.index("struct Seen")]
+SCAN = """
+uniform sampler2DArray skyNear;
+uniform vec4 sky;
+uniform vec3 nearCells[64];
+float ramp(float lo,float hi,float x){return smoothstep(lo,hi,x);}
+""" + GRID + """
+float scanPixel(vec3 point,float footprint,float overview){
+  // Finish the transition while a native 500 m sample still fits in a pixel.
+  if(footprint>=.9)return overview;
+  vec3 g=gridAt(world*zenith(point));
+  ivec2 cell=ivec2(g.xy*32.);
+  int slot=8*(cell.y&7)+(cell.x&7);
+  vec2 uv;
+  if(g.z<=0.||!loaded(g.xy,nearCells[slot],32.,uv))return overview;
+  float sampleValue=texelFetch(skyNear,ivec3(ivec2(uv*FULL),slot),0).g;
+  return mix(overview,sampleValue,g.z*(1.-smoothstep(.5,.9,footprint)));
+}
+"""
+
 # Subpixel offsets for antialiasing, and a different ray jitter in every exposure.
 EDITS = {
     "/earth.frag": [
-        ("uniform bool meter;", "uniform vec2 nudge,grain;uniform bool meter;"),
+        ("uniform bool meter;", SCAN + "uniform vec2 nudge,grain;uniform bool meter;"),
+        (
+            "sampleLevels(veilMap,ground(eye+rd*end),end*pixel).y",
+            "scanPixel(eye+rd*end,end*pixel,sampleLevels(veilMap,ground(eye+rd*end),end*pixel).y)",
+        ),
         ("gl_FragCoord.xy/resolution*2.-1.", "(gl_FragCoord.xy+(meter?vec2(0.):nudge))/resolution*2.-1."),
         ("dot(floor(gl_FragCoord.xy),", "dot(floor(gl_FragCoord.xy)+(meter?vec2(0.):grain),"),
     ],
@@ -46,6 +74,7 @@ EDITS = {
         (
             "gl.uniform2f(l.resolution, w, h)",
             (
+                "if (state.picture) sky.uniforms(l, state.finer);"
                 "gl.uniform2f(l.resolution, w, h);gl.uniform2fv(l.nudge, opts.nudge || [0, 0]);"
                 "gl.uniform2fv(l.grain, opts.grain || [0, 0])"
             ),

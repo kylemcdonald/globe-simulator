@@ -15,7 +15,7 @@ PATHS = 8192
 REVIEW = OUT / "review"
 
 # Wider views from the two Pacific regression tests and the South Atlantic
-# shot in film.js. Use the same pixel footprint as the original reports.
+# shot in the earlier film. Use the same pixel footprint as the original reports.
 ORBIT = {
     "north": {
         "camera": [

@@ -215,6 +215,8 @@ For an interactive comparison, put [audit.html](scripts/audit.html) next to matc
 
 `python scripts/film.py` renders the demo film at 2160 × 2160 and 60 frames per second to `data/film/`. Each frame averages eight exposures. Use `--size 720 --samples 1` for a quick draft and `--only` for single shots. Use `--out data/film/revised` for a separate set of masters and a new MP4, preserving any earlier film.
 
+After rendering, run `python scripts/check_wipes.py data/film/shots-2160-8` to check the encoded comparisons. It looks for flashes at the right edge, verifies that the detail swipe shows both cloud layers, and tracks the tilt and final hold in the NASA comparisons.
+
 To regenerate the maps, run `scripts/terrain.py`, `scripts/cirrus.py` and `scripts/controls.py`. The last one reads the times in `app/scenes.js` and downloads missing weather fields. Use `--hour 2025031020` to rebuild a single UTC hour. `scripts/photos.py` makes the display copies of the photographs. The raw source files remain in `data/cache/`. Use `python scripts/cities.py "$SIMULATOR_URL"` to regenerate city maps from the same tile path as the viewer. Add `--only rome tokyo` to rebuild individual cities. The world thumbnail is a crop of the overview render.
 
 ## Cloud comparison data
